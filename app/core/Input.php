@@ -125,8 +125,17 @@ final class Input {
 			return $s['params'][$args[0]] ?? ($args[1] ?? null);
 		}
 
+		// extractTypified() parses only `name:type` strings: refuse anything else here.
+		$specs = [];
+		foreach ((array)$args[0] as $spec) {
+			if (!is_string($spec)) {
+				throw new \InvalidArgumentException('Input::get() takes a key or a list of name:type specs');
+			}
+			$specs[] = $spec;
+		}
+
 		return static::extractTypified(
-			(array)$args[0], static function ($key, $default = null) {
+			$specs, static function ($key, $default = null) {
 				return static::get($key, $default);
 			}
 		);
