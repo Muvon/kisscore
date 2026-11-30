@@ -463,7 +463,9 @@ final class Env {
 			// (`array<int,string>`) so value-typed @param/@var annotations keep the
 			// static analyser happy while we still extract + typify on the base
 			// type alone. Mirrors the runtime extractor in Input::extractTypified().
-			if (!preg_match_all('/^\s*\*\s*@(?:param|var)\s+([a-z]+)(?:<[^=]*>)?\s+(.+?)$/ium', $content, $m)) {
+			// The suffix is matched lazily within its own line: a greedy match ran
+			// into the next annotation, so one generic param swallowed the next.
+			if (!preg_match_all('/^\s*\*\s*@(?:param|var)\s+([a-z]+)(?:<[^\n]*?>)?\s+(.+?)$/ium', $content, $m)) {
 				continue;
 			}
 

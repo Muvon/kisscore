@@ -19,6 +19,25 @@ final class EnvTest extends TestCase {
 		}
 	}
 
+	public function testExtractParamsKeepsEachGenericArrayParam(): void {
+		// A generic suffix match that ran across lines made the first of two
+		// `array<…>` params swallow the second, so the action lost a variable.
+		$dir = __DIR__ . '/fixtures/params';
+		$method = new ReflectionMethod(Env::class, 'extractParamsFromFiles');
+		/** @var array<string, array<array{name: string, type: string, default: ?string}>> $map */
+		$map = $method->invoke(null, $dir);
+
+		$this->assertSame(
+			[
+				['name' => 'id', 'type' => 'string', 'default' => null],
+				['name' => 'add', 'type' => 'array', 'default' => '[]'],
+				['name' => 'remove', 'type' => 'array', 'default' => '[]'],
+				['name' => 'otp', 'type' => 'string', 'default' => null],
+			],
+			$map[$dir . '/action.php']
+		);
+	}
+
 	public function testParseMethodAnnotationSingle(): void {
 		$method = new ReflectionMethod(Env::class, 'parseMethodAnnotation');
 		$this->assertSame('POST', $method->invoke(null, "<?php\n/**\n * @route foo\n * @method POST\n */"));
