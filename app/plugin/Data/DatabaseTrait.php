@@ -13,7 +13,8 @@ trait DatabaseTrait {
 	protected static array $keys = [];
 	/** @var array<string,array<string,FieldInfo>> */
 	protected static array $fields = [];
-	protected static bool $incremental_id = false;
+	/** @var array<class-string,bool> */
+	private static array $incremental_ids = [];
 
 	/**
 	 * @access protected
@@ -56,11 +57,15 @@ trait DatabaseTrait {
 	 * @return ($with_info is true ? array<string,FieldInfo> : array<string>)
 	 */
 	public static function fields(bool $with_info = false): array {
-		if (!isset(self::$fields[static::class])) {
-			[static::$incremental_id, self::$keys[static::class], self::$fields[static::class]] =
-			include_once getenv('ENV_DIR') . '/etc/model/' . str_replace('\\', '_', static::class) . '.php';
+		$class = static::class;
+		if (!isset(self::$fields[$class])) {
+			$path = getenv('ENV_DIR') . '/etc/model/' . str_replace('\\', '_', $class) . '.php';
+			if (str_contains($path, "\0") || !is_file($path)) {
+				throw new \RuntimeException('Model field cache is missing: ' . $path);
+			}
+			[self::$incremental_ids[$class], self::$keys[$class], self::$fields[$class]] = require $path;
 		}
-		return $with_info ? self::$fields[static::class] : self::$keys[static::class];
+		return $with_info ? self::$fields[$class] : self::$keys[$class];
 	}
 
 	public static function generateFieldsCache(): void {
@@ -108,7 +113,8 @@ trait DatabaseTrait {
 	 * @return bool
 	 */
 	protected function isIncrementalId(): bool {
-		return static::$incremental_id;
+		static::fields();
+		return self::$incremental_ids[static::class];
 	}
 
 
