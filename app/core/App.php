@@ -295,7 +295,14 @@ final class App {
 		// lands (8.5's curl_close() notice broke every Fetch call this way).
 		// Log so they get cleaned up; never throw.
 		if ($errno === E_DEPRECATED || $errno === E_USER_DEPRECATED) {
-			error_log('[deprecated] ' . $errstr . ' in ' . $errfile . ':' . $errline);
+			// Dated at write time, so the file rolls over at midnight for a long-running
+			// server and a one-shot script alike, with no host logrotate. Env::pruneLogs()
+			// bounds how long the dated files stay.
+			error_log(
+				gmdate('Y-m-d H:i:s') . ' UTC [deprecated] ' . $errstr . ' in ' . $errfile . ':' . $errline . "\n",
+				3,
+				getenv('LOG_DIR') . '/' . gmdate('Ymd') . '-php-errors.log'
+			);
 			return true;
 		}
 		static::error($errstr);

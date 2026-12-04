@@ -36,6 +36,35 @@ final class Env {
 		static::generateConfigs();
 		McpEndpoint::validateRoutes();
 		static::prepareDirs();
+		static::pruneLogs();
+	}
+
+	/**
+	 * Delete dated log files older than LOG_RETENTION_DAYS (default 30, 0 keeps everything).
+	 * Runs at every container start, so dated logs never pile up without a host logrotate.
+	 * Top-level YYYYMMDD-*.log only: trades/, setups/ and daemons/ are records, not logs.
+	 *
+	 * @return void
+	 */
+	public static function pruneLogs(): void {
+		$days = (int)(getenv('LOG_RETENTION_DAYS') ?: 30);
+		$dir = getenv('LOG_DIR');
+		if ($days <= 0 || !is_string($dir) || !is_dir($dir)) {
+			return;
+		}
+		$cutoff = time() - $days * 86400;
+		// handleError turns any warning into an exception, and a dozen containers start
+		// within the same second at deploy time, so a file may vanish mid-loop.
+		set_error_handler(static fn(): bool => true);
+		try {
+			foreach (glob($dir . '/20????????-*.log') ?: [] as $file) {
+				if (filemtime($file) < $cutoff) {
+					unlink($file);
+				}
+			}
+		} finally {
+			restore_error_handler();
+		}
 	}
 
 	/**
