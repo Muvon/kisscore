@@ -6,7 +6,7 @@
  * @method POST
  * @mcp
  * @var int $id
- * @var string $action default
+ * @var string $action="default"
  */
 
 file_put_contents(getenv('RUN_DIR') . '/calls', "read\n", FILE_APPEND | LOCK_EX);

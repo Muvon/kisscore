@@ -3,7 +3,8 @@
 /**
  * @phpstan-type Publication array{summary:string,annotations:array<string,bool>}
  * @phpstan-type Binding array{file:string,action:string,summary:string,method:string,params:list<string>,annotations?:array<string,bool>}
- * @phpstan-type Tool array{action:string,pattern:string,segments:list<string>,method:string,description:string,types:array<string,string|list<string>>,required:list<string>,annotations:array<string,bool>}
+ * @phpstan-type Property array{type:string|list<string>,description?:string}
+ * @phpstan-type Tool array{action:string,pattern:string,segments:list<string>,method:string,description:string,properties:array<string,Property>,required:list<string>,annotations:array<string,bool>}
  */
 final class McpCatalog {
 	private const HINTS = [
@@ -78,7 +79,7 @@ final class McpCatalog {
 
 	/**
 	 * @param array<string,Binding> $bindings
-	 * @param array<string,array<array{name:string,type:string}>> $imports
+	 * @param array<string,array<array{name:string,type:string,description?:string}>> $imports
 	 * @return array<string,Tool>
 	 */
 	public static function compile(array $bindings, array $imports): array {
@@ -92,21 +93,21 @@ final class McpCatalog {
 			if (str_contains($binding['method'], ',')) {
 				throw new InvalidArgumentException("$file: ambiguous MCP method");
 			}
-			$types = self::argumentTypes($imports[$file] ?? [], $file);
-			$tools[$name] = self::tool((string)$pattern, $binding, $types);
+			$properties = self::argumentProperties($imports[$file] ?? [], $file);
+			$tools[$name] = self::tool((string)$pattern, $binding, $properties);
 		}
 		ksort($tools);
 		return $tools;
 	}
 
 	/**
-	 * @param array<array{name:string,type:string}> $imports
-	 * @return array<string,string|list<string>>
+	 * @param array<array{name:string,type:string,description?:string}> $imports
+	 * @return array<string,Property>
 	 */
-	private static function argumentTypes(array $imports, string $file): array {
-		$types = [];
+	private static function argumentProperties(array $imports, string $file): array {
+		$properties = [];
 		foreach ($imports as $param) {
-			$types[$param['name']] = match ($param['type']) {
+			$type = match ($param['type']) {
 				'int', 'integer', 'uint', 'uinteger' => 'integer',
 				'float', 'double', 'ufloat', 'udouble' => 'number',
 				'bool', 'boolean' => 'boolean',
@@ -114,16 +115,21 @@ final class McpCatalog {
 				'array' => ['array', 'object'],
 				default => throw new InvalidArgumentException("$file: unsupported MCP argument type {$param['type']}"),
 			};
+			$property = ['type' => $type];
+			if (isset($param['description'])) {
+				$property['description'] = $param['description'];
+			}
+			$properties[$param['name']] = $property;
 		}
-		return $types;
+		return $properties;
 	}
 
 	/**
 	 * @param Binding $binding
-	 * @param array<string,string|list<string>> $types
+	 * @param array<string,Property> $properties
 	 * @return Tool
 	 */
-	private static function tool(string $pattern, array $binding, array $types): array {
+	private static function tool(string $pattern, array $binding, array $properties): array {
 		$file = $binding['file'];
 
 		$segments = [];
@@ -148,8 +154,8 @@ final class McpCatalog {
 				throw new InvalidArgumentException("$file: expected one named parameter per capture");
 			}
 			$required[] = $key;
-			$types[$key] ??= 'string';
-			if (!in_array($types[$key], ['string', 'integer'], true)) {
+			$properties[$key] ??= ['type' => 'string'];
+			if (!in_array($properties[$key]['type'], ['string', 'integer'], true)) {
 				throw new InvalidArgumentException("$file: unsupported path parameter $key");
 			}
 			$segments[] = ':' . $key;
@@ -160,7 +166,7 @@ final class McpCatalog {
 		return [
 			'action' => $binding['action'], 'pattern' => $pattern, 'method' => $binding['method'] ?: 'GET',
 			'description' => $binding['summary'], 'segments' => $segments,
-			'types' => $types, 'required' => $required,
+			'properties' => $properties, 'required' => $required,
 			'annotations' => $binding['annotations'] ?? [],
 		];
 	}

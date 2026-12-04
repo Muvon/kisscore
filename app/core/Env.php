@@ -1,6 +1,7 @@
 <?php declare(strict_types=1);
 
 /**
+ * @phpstan-import-type Param from ParamAnnotation
  * @phpstan-import-type Binding from McpCatalog
  * @phpstan-import-type Publication from McpCatalog
  */
@@ -299,7 +300,7 @@ final class Env {
 	 * Generate the MCP tool catalog from the existing route bindings and action imports.
 	 *
 	 * @param array<string,Binding> $bindings
-	 * @param array<string,array<array{name:string,type:string}>> $imports
+	 * @param array<string,list<Param>> $imports
 	 */
 	protected static function generateMcpToolMap(array $bindings, array $imports): void {
 		if (config('mcp.enabled', false) !== true) {
@@ -470,7 +471,7 @@ final class Env {
 	/**
 	 * Generate parameters map from annotations in actions and triggers files
 	 *
-	 * @return array<string,array<array{name:string,type:string,default:?string}>> Action imports.
+	 * @return array<string,list<Param>> Action imports.
 	 */
 	protected static function generateParamMap(): array {
 		/** @var string $param_map_file */
@@ -485,7 +486,7 @@ final class Env {
 
 	/**
 	 * @param string $dir
-	 * @return array<string, array<array{name: string, type: string, default: ?string}>>
+	 * @return array<string,list<Param>>
 	 */
 	protected static function extractParamsFromFiles(string $dir): array {
 		$map = [];
@@ -494,24 +495,11 @@ final class Env {
 			if ($content === false) {
 				continue;
 			}
-			// Tolerate an optional PHPDoc generic suffix on the base type
-			// (`array<int,string>`) so value-typed @param/@var annotations keep the
-			// static analyser happy while we still extract + typify on the base
-			// type alone. Mirrors the runtime extractor in Input::extractTypified().
-			// The suffix is matched lazily within its own line: a greedy match ran
-			// into the next annotation, so one generic param swallowed the next.
-			if (!preg_match_all('/^\s*\*\s*@(?:param|var)\s+([a-z]+)(?:<[^\n]*?>)?\s+(.+?)$/ium', $content, $m)) {
+			$params = ParamAnnotation::parse($content, $file);
+			if ($params === []) {
 				continue;
 			}
-
-			foreach (array_keys($m[0]) as $k) {
-				$param = substr(strtok($m[2][$k], ' '), 1);
-				$map[$file][] = [
-					'name'    => $param,
-					'type'    => $m[1][$k],
-					'default' => trim(substr($m[2][$k], strlen($param) + 1)) ?: null,
-				];
-			}
+			$map[$file] = $params;
 		}
 		return $map;
 	}

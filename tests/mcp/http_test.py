@@ -37,7 +37,7 @@ def port():
 
 class Mount(unittest.TestCase):
     @contextlib.contextmanager
-    def mount(self, dedicated=False, enabled=True, configured=True, package=True, issuer=ISSUER, php=None, extra_action=None, extra_config=""):
+    def mount(self, dedicated=False, enabled=True, configured=True, package=True, issuer=ISSUER, php=None, extra_action=None, extra_config="", extra_body="return ok(1);"):
         api = port()
         listener = port() if dedicated else api
         host = f"127.0.0.1:{listener}"
@@ -76,7 +76,7 @@ mcp:
                     config += f"  port: {listener}\n  zone: api\n"
             tpl.write_text(config + extra_config)
             if extra_action:
-                (root / "app/actions/extra.php").write_text("<?php\n/**\n" + extra_action + "\n */\nreturn ok(1);")
+                (root / "app/actions/extra.php").write_text("<?php\n/**\n" + extra_action + "\n */\n" + extra_body)
             if package:
                 (root / "app/start.php").write_text("<?php require getenv('MCP_AUTOLOAD');")
             subprocess.run(INIT + ["-r", "require 'vendor/autoload.php'; Env::init(getcwd());"], cwd=root, check=True, capture_output=True)
@@ -194,6 +194,37 @@ mcp:
             finally:
                 self.connection.close()
                 del self.connection
+
+    def test_parameter_defaults_and_descriptions(self):
+        action = """ * @route extra
+ * @mcp
+ * @var $limit=10 Maximum records per page
+ * @param string $label="hello world" Label (including spaces).
+ * @var $alias='hello world' Second label
+ * @var $items=[] Items to include
+ * @var $rate=0.5234234 Sampling rate
+ * @var int $count Count without a default
+ * @var $zero=0
+ * @var $empty=''
+ * @var $enabled=false Switch"""
+        names = ["limit", "label", "alias", "items", "rate", "count", "zero", "empty", "enabled"]
+        defaults = [10, "hello world", "hello world", [], 0.5234234, 0, 0, "", False]
+        with self.mount(extra_action=action, extra_body="return ok([" + ",".join("$"+n for n in names) + "]);"):
+            tools = self.rpc("tools/list", "alice")[2]["result"]["tools"]
+            schema = next(t for t in tools if t["name"] == "extra")["inputSchema"]
+            types = ["integer", "string", "string", ["array", "object"], "number", "integer", "integer", "string", "boolean"]
+            descriptions = ["Maximum records per page", "Label (including spaces).", "Second label",
+                            "Items to include", "Sampling rate", "Count without a default", "", "", "Switch"]
+            expected = {n: {"type": t, **({"description": d} if d else {})}
+                        for n, t, d in zip(names, types, descriptions)}
+            self.assertEqual(expected, schema["properties"])
+            self.assertEqual([None, defaults], self.http("/extra")[2])
+            result = self.rpc("tools/call", "alice", name="extra", arguments={})[2]["result"]
+            self.assertFalse(result["isError"])
+            self.assertEqual(defaults, json.loads(result["content"][0]["text"]))
+            overrides = [0, "", "replacement", ["x"], 1.5, 6, 2, "filled", True]
+            result = self.rpc("tools/call", "alice", name="extra", arguments=dict(zip(names, overrides)))[2]["result"]
+            self.assertEqual(overrides, json.loads(result["content"][0]["text"]))
 
     def test_tool_annotations(self):
         for tag, hints in [

@@ -20,8 +20,8 @@ final class McpTools {
 				continue;
 			}
 			$properties = [];
-			foreach ($tool['types'] as $key => $type) {
-				$properties[$key] = (object)['type' => $type];
+			foreach ($tool['properties'] as $key => $property) {
+				$properties[$key] = (object)$property;
 			}
 			$Definition = (object)[
 				'name' => $name, 'description' => $tool['description'],
@@ -63,11 +63,11 @@ final class McpTools {
 	 * @param array<string,mixed> $args
 	 */
 	private static function argumentError(array $tool, array $args): ?string {
-		if (array_diff_key($args, $tool['types']) || array_diff($tool['required'], array_keys($args))) {
+		if (array_diff_key($args, $tool['properties']) || array_diff($tool['required'], array_keys($args))) {
 			return 'Unknown or missing tool argument';
 		}
 		foreach ($args as $key => $value) {
-			$valid = match ($tool['types'][$key]) {
+			$valid = match ($tool['properties'][$key]['type']) {
 				'integer' => is_int($value),
 				'number' => is_float($value) || is_int($value),
 				'boolean' => is_bool($value),

@@ -59,7 +59,7 @@ The action annotation scan in `app/core/Env.php` records the marker and optional
 | Tool field | Source / v1 rule |
 |---|---|
 | Name | Action ID relative to `app/actions`, with slashes replaced by underscores; e.g. `user/show.php` → `user_show`. This is a public name: renaming the file changes it. |
-| Description | First docblock summary, if present. Do not interpret the text after `@var` as a description: KissCore uses it as a default. |
+| Description | The first plain-text summary in the publishing docblock describes the tool. Each argument gets its own `inputSchema.properties.<name>.description` from trailing prose in its [parameter declaration](routing.md), e.g. `@var $limit=10 Maximum results per page`. Without prose the property has no description field. |
 | Route and method | Reuse the compiled route, zone, method constraint and ordered capture names. Use the single annotated verb; if absent, use GET as the tool's concrete verb (HTTP continues to accept any). Do not infer read-only behavior from GET. |
 | Arguments | Named route captures are required; absent a declared type, describe them as strings. Other `@var`/`@param` inputs are optional under today's importer. Advertise canonical scalar types and the base PHP array's list/object shapes, not generic item types the parser discarded. Reject undeclared tool arguments. Leave omitted values and coercion to the existing importer; do not inject schema defaults. |
 
