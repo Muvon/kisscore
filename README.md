@@ -15,7 +15,7 @@ memory-resident [Swoole](https://www.swoole.co.uk/) server: config and route map
 to plain PHP arrays at init, files load once at startup, and requests are served
 without per-request framework overhead.
 
-- **Zero bloat** — no production Composer dependencies at all (`require` is `php` only)
+- **Zero bloat** — the base framework requires only PHP in Composer; MCP support is optional
 - **`[err, data]` response protocol** — every action returns `ok(...)`/`err(...)`;
   typed client libraries (TypeScript, Python, PHP) consume the protocol out of the box
 - **File-based actions** — one action = one PHP file, routed via `@route` annotations;
@@ -61,6 +61,7 @@ The server listens on port 80 by default — set `server.port` in
 | `msgpack` extension | MessagePack request/response protocol |
 | `bcmath` extension | numeric helpers |
 | `mysqli` / `memcached` extensions | `DB` / `Cache` plugins (only if used) |
+| [Muvon’s `ext-mcp` extension and matching `muvon/mcp` Composer package](https://github.com/Muvon/php-ext-mcp) | Both required only when [MCP tools](doc/mcp.md) are enabled (`mcp.enabled: true`) |
 
 ## Project Structure
 
