@@ -1,0 +1,16 @@
+<?php
+// PHPStan symbols for the optional muvon/mcp package. Never loaded by the application.
+namespace Mcp;
+
+class RpcError extends \RuntimeException {
+	public function __construct(int $code, string $message, mixed $data = null) {}
+}
+final class Server {
+	public function __construct(string $name, string $version, object $capabilities = new \stdClass()) {}
+	public function tool(object $definition, callable $handler): void {}
+}
+final readonly class HttpServer {
+	/** @param list<string> $origins */
+	public function __construct(Server|Gateway $app, array $origins = [], string $path = '/mcp') {}
+	public function __invoke(\Swoole\Http\Request $request, \Swoole\Http\Response $response): void {}
+}

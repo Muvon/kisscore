@@ -309,6 +309,7 @@ dependencies and return native `[err, data]` tuples.
 ## Documentation
 
 - [doc/routing.md](doc/routing.md) — routing reference
+- [doc/mcp.md](doc/mcp.md) — publish selected actions as OAuth-protected MCP tools
 
 ## Docker
 

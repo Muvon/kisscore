@@ -174,9 +174,9 @@ final class App {
 	}
 
 	/**
-	 * Process current request action and return encoded response
+	 * Execute the routed action without choosing a transport encoding
 	 */
-	public static function process(): string {
+	public static function executeAction(): mixed {
 		if (!isset(static::$action_map)) {
 			/** @var string $action_map_file */
 			$action_map_file = config('common.action_map_file');
@@ -197,22 +197,26 @@ final class App {
 			/** @var array<string, mixed> $input_vars */
 			$input_vars = Input::get(static::getImportVarsArgs($action));
 			extract($input_vars);
-			$response = include $action;
+			// An action may import a variable named $action. Only the router selects the file.
+			$response = include static::$action_map[Request::current()->getAction()];
+			$Response = Response::current();
 		}
 
+		if ($response instanceof Result && $response->err && $Response->getStatus() < 400) {
+			$Response->status(400);
+		}
+		return $response;
+	}
+
+	/** Encode the shared action outcome for ordinary HTTP clients. */
+	public static function process(): string {
+		$response = static::executeAction();
+		$Response = Response::current();
 		if (is_string($response)) {
 			static::defaultContentType($Response, 'text/plain;charset=utf-8');
 			return $response;
 		}
-
 		if ($response instanceof Result) {
-			// Default an err Result to 400 ONLY when the action didn't already
-			// set an error status — actions call http_status(404/409/…) before
-			// `return $Result` and that explicit mapping must win. An
-			// unconditional 400 here silently clobbers every such mapping.
-			if ($response->err && $Response->getStatus() < 400) {
-				$Response->status(400);
-			}
 			$response = $response->toArray();
 		}
 
@@ -238,6 +242,7 @@ final class App {
 		}
 
 		static::defaultContentType($Response, 'text/plain;charset=utf-8');
+		/** @var int|float|bool|resource|null $response */
 		return (string)$response;
 	}
 

@@ -1,0 +1,143 @@
+<?php declare(strict_types=1);
+
+/** @phpstan-import-type Tool from McpCatalog */
+final class McpTools {
+	/** @param array<string,Tool> $tools */
+	public function __construct(private readonly array $tools, private readonly string $target_host) {
+	}
+
+	/** Current authenticated app identity, scoped to this request only. */
+	public static function caller(): ?object {
+		/** @var array{caller?:object} $identity */
+		$identity = Coro::bag('mcp_identity', static fn(): array => []);
+		return $identity['caller'] ?? null;
+	}
+
+	public function server(McpAccess $Access, object $Caller, string $ip): Mcp\Server {
+		$Server = new Mcp\Server('KissCore', '1', (object)['tools' => (object)[]]);
+		foreach ($this->tools as $name => $tool) {
+			if (!$Access->allows($Caller, $tool['action'])) {
+				continue;
+			}
+			$properties = [];
+			foreach ($tool['types'] as $key => $type) {
+				$properties[$key] = (object)['type' => $type];
+			}
+			$Definition = (object)[
+				'name' => $name, 'description' => $tool['description'],
+				'inputSchema' => (object)[
+					'type' => 'object', 'properties' => (object)$properties,
+					'required' => $tool['required'], 'additionalProperties' => false,
+				],
+			];
+			$Server->tool(
+				$Definition,
+				fn(object $Params): object => $this->dispatch($Access, $Caller, $tool, $ip, $Params)
+			);
+		}
+		return $Server;
+	}
+
+	/** @param Tool $tool */
+	private function dispatch(McpAccess $Access, object $Caller, array $tool, string $ip, object $Params): object {
+		if (!$Access->allows($Caller, $tool['action'])) {
+			throw new Mcp\RpcError(-32602, 'Unknown tool: ' . str_replace('/', '_', $tool['action']));
+		}
+		$args = (array)($Params->arguments ?? []);
+		$error = self::argumentError($tool, $args);
+		if ($error !== null) {
+			return self::result($error, true);
+		}
+		$uri = $this->route($tool, $args);
+		if ($uri === null) {
+			return self::result('Arguments do not match the route', true);
+		}
+		return $this->execute($tool, $args, $Caller, $ip, $uri);
+	}
+
+	/**
+	 * @param Tool $tool
+	 * @param array<string,mixed> $args
+	 */
+	private static function argumentError(array $tool, array $args): ?string {
+		if (array_diff_key($args, $tool['types']) || array_diff($tool['required'], array_keys($args))) {
+			return 'Unknown or missing tool argument';
+		}
+		foreach ($args as $key => $value) {
+			$valid = match ($tool['types'][$key]) {
+				'integer' => is_int($value),
+				'number' => is_float($value) || is_int($value),
+				'boolean' => is_bool($value),
+				'string' => is_string($value),
+				default => is_array($value) || $value instanceof stdClass,
+			};
+			if (!$valid) {
+				return "Invalid argument: $key";
+			}
+		}
+		return null;
+	}
+
+	/**
+	 * @param Tool $tool
+	 * @param array<string,mixed> $args
+	 */
+	private function route(array $tool, array $args): ?string {
+		$segments = [];
+		foreach ($tool['segments'] as $segment) {
+			if ($segment[0] === ':') {
+				/** @var string|int $capture */
+				$capture = $args[substr($segment, 1)];
+				$segment = (string)$capture;
+				if (!preg_match('/^[A-Za-z0-9._~-]+$/D', $segment) || $segment === '.' || $segment === '..') {
+					return null;
+				}
+			}
+			$segments[] = $segment;
+		}
+		$uri = $tool['pattern'] === 'home' ? '/' : '/' . implode('/', $segments);
+		$route = Router::match($uri, $this->target_host);
+		if ($route === null || $route['action'] !== $tool['action'] || $route['route'] !== $tool['pattern']) {
+			return null;
+		}
+		return $uri;
+	}
+
+	/**
+	 * @param Tool $tool
+	 * @param array<string,mixed> $args
+	 */
+	private function execute(array $tool, array $args, object $Caller, string $ip, string $uri): object {
+		// MCP's envelope is never parsed as action input. Match ordinary JSON HTTP input,
+		// including associative arrays for nested objects and route capture precedence.
+		/** @var array<string,mixed> $input */
+		$input = json_decode(json_encode($args, JSON_THROW_ON_ERROR), true, flags: JSON_THROW_ON_ERROR);
+		Input::setParser(static fn(): array => $input);
+		Cookie::setParser(static fn(): array => []);
+		Response::current(true);
+		Request::current(
+			fn() => Request::init(
+				time: time(), time_float: microtime(true), request_uri: $uri, content_type: 'application/json',
+				method: $tool['method'], host: $this->target_host, ip: $ip,
+				headers: ['host' => $this->target_host, 'content-type' => 'application/json'],
+			)
+		);
+		/** @var array{caller?:object} $identity */
+		$identity = &Coro::bag('mcp_identity', static fn(): array => []);
+		$identity['caller'] = $Caller;
+		try {
+			$value = App::executeAction();
+			$failed = Response::current()->getStatus() >= 400;
+			if ($value instanceof Result) {
+				$value = $value->err !== null ? $value->toArray() : $value->res;
+			}
+			return self::result(is_string($value) ? $value : json_encode($value, JSON_THROW_ON_ERROR), $failed);
+		} finally {
+			Coro::clear('mcp_identity');
+		}
+	}
+
+	private static function result(string $text, bool $error): object {
+		return (object)['content' => [(object)['type' => 'text', 'text' => $text]], 'isError' => $error];
+	}
+}

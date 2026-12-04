@@ -1,5 +1,6 @@
 <?php declare(strict_types=1);
 
+/** @phpstan-import-type Binding from McpCatalog */
 final class Env {
 	/** @var string[] */
 	protected static array $params = [
@@ -24,10 +25,12 @@ final class Env {
 	public static function init(?string $root = null): void {
 		static::initConfig($root);
 		static::generateActionMap();
-		static::generateURIMap();
-		static::generateParamMap();
+		$bindings = static::generateURIMap();
+		$imports = static::generateParamMap();
+		static::generateMcpToolMap($bindings, $imports);
 		static::generateTriggerMap();
 		static::generateConfigs();
+		McpEndpoint::validateRoutes();
 		static::prepareDirs();
 	}
 
@@ -290,6 +293,21 @@ final class Env {
 	}
 
 	/**
+	 * Generate the MCP tool catalog from the existing route bindings and action imports.
+	 *
+	 * @param array<string,Binding> $bindings
+	 * @param array<string,array<array{name:string,type:string}>> $imports
+	 */
+	protected static function generateMcpToolMap(array $bindings, array $imports): void {
+		if (config('mcp.enabled', false) !== true) {
+			return;
+		}
+
+		$tool_map = McpCatalog::compile($bindings, $imports);
+		static::store(McpCatalog::mapFile(), $tool_map);
+	}
+
+	/**
 	 * Generate all configs for configurable plugins. It includes all plugin/_/configure.php files
 	 *
 	 * @return void
@@ -359,42 +377,60 @@ final class Env {
 	}
 
 	/**
-	 * Generate URI route map from action annotations
-	 *
-	 * @return void
+	 * Generate URI route map and collect opted-in bindings before route keys can be overwritten.
+	 * @return array<string,Binding>
 	 */
-	protected static function generateURIMap(): void {
+	protected static function generateURIMap(): array {
+		$marked = [];
 		$map = [];
-		/** @var array<string> $zones */
+		$mcp_zone = config('mcp.enabled', false) === true ? McpCatalog::zone() : null;
+		/** @var list<string> $zones */
 		$zones = config('common.zones');
-		$default_zone = $zones[0];
 		foreach (static::getPHPFiles(getenv('APP_DIR') . '/actions') as $file) {
-			$content = file_get_contents($file);
-			if (false === $content) {
-				throw new Exception("Failed to read file: $file");
-			}
-
-			$zone = $default_zone;
-			if (preg_match('/^\s*\*\s*@zone\s+(\w+)/im', $content, $zoneMatch)) {
-				$zone = $zoneMatch[1];
-			}
-
-			$method = static::parseMethodAnnotation($content);
-
-			if (!preg_match_all('/^\s*\*\s*@route\s+([^:]+?)(:(.+))?$/ium', $content, $m)) {
-				continue;
-			}
-
-			foreach (array_keys($m[0]) as $k) {
-				$pattern = trim($m[1][$k]);
-				$params  = isset($m[2][$k]) && $m[2][$k] ? array_map('trim', explode(',', substr($m[2][$k], 1))) : [];
-				array_unshift($params, static::getActionByFile($file));
-				$map[$pattern] = [$zone, $method, ...$params];
+			[$zone, $method, $summary, $routes] = self::routeAnnotations($file, $zones[0], $mcp_zone);
+			$action = static::getActionByFile($file);
+			foreach ($routes as [$pattern, $params]) {
+				if (isset($marked[$pattern]) || ($summary !== null && isset($map[$pattern]))) {
+					throw new RuntimeException("$file: duplicate MCP route $pattern");
+				}
+				if ($summary !== null) {
+					$marked[$pattern] = compact('file', 'action', 'summary', 'method', 'params');
+				}
+				$map[$pattern] = [$zone, $method, $action, ...$params];
 			}
 		}
 		/** @var string $uri_map_file */
 		$uri_map_file = config('common.uri_map_file');
 		static::store($uri_map_file, $map);
+		return $marked;
+	}
+
+	/** @return array{string,string,?string,list<array{string,list<string>}>} */
+	private static function routeAnnotations(string $file, string $default, ?string $mcp_zone): array {
+		$content = file_get_contents($file);
+		if ($content === false) {
+			throw new RuntimeException("Failed to read file: $file");
+		}
+		preg_match('/^\s*\*\s*@zone\s+(\w+)/im', $content, $match);
+		$zone = $match[1] ?? $default;
+		$method = static::parseMethodAnnotation($content);
+		$summary = $zone === $mcp_zone ? McpCatalog::summary($content) : null;
+		$routes = static::parseRoutes($content);
+		if ($summary !== null && sizeof($routes) !== 1) {
+			throw new RuntimeException("$file: @mcp requires exactly one @route");
+		}
+		return [$zone, $method, $summary, $routes];
+	}
+
+	/** @return list<array{string,list<string>}> */
+	private static function parseRoutes(string $content): array {
+		preg_match_all('/^\s*\*\s*@route\s+([^:]+?)(:(.+))?$/ium', $content, $matches, PREG_SET_ORDER);
+		$routes = [];
+		foreach ($matches as $match) {
+			$params = empty($match[3]) ? [] : array_map('trim', explode(',', $match[3]));
+			$routes[] = [trim($match[1]), $params];
+		}
+		return $routes;
 	}
 
 	/**
@@ -431,21 +467,17 @@ final class Env {
 	/**
 	 * Generate parameters map from annotations in actions and triggers files
 	 *
-	 * @return void
+	 * @return array<string,array<array{name:string,type:string,default:?string}>> Action imports.
 	 */
-	protected static function generateParamMap(): void {
+	protected static function generateParamMap(): array {
 		/** @var string $param_map_file */
 		$param_map_file = config('common.param_map_file');
 		/** @var string $trigger_param_file */
 		$trigger_param_file = config('common.trigger_param_file');
-		$map_files = [
-			'actions'  => $param_map_file,
-			'triggers' => $trigger_param_file,
-		];
-		foreach ($map_files as $folder => $map_file) {
-			$map = static::extractParamsFromFiles(getenv('APP_DIR') . '/' . $folder);
-			static::store($map_file, $map);
-		}
+		$actions = static::extractParamsFromFiles(getenv('APP_DIR') . '/actions');
+		static::store($param_map_file, $actions);
+		static::store($trigger_param_file, static::extractParamsFromFiles(getenv('APP_DIR') . '/triggers'));
+		return $actions;
 	}
 
 	/**

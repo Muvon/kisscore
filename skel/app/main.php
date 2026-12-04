@@ -67,6 +67,9 @@ $Server->set([
 	'compression_min_length' => 20,
 ]);
 
+$Mcp = McpEndpoint::configured();
+$Mcp?->listen($Server);
+
 // Generated ids carry a worker field so that two workers minting for the same
 // model in the same millisecond cannot produce the same id. Swoole hands each
 // worker a distinct number here, which is exactly what that field wants — a
@@ -75,7 +78,10 @@ $Server->on('WorkerStart', static function (Swoole\Server $Server, int $worker_i
 	Plugin\Data\IdWorker::set($worker_id);
 });
 
-$Server->on('request', function (Swoole\Http\Request $Request, Swoole\Http\Response $Response) {
+$Server->on('request', function (Swoole\Http\Request $Request, Swoole\Http\Response $Response) use ($Mcp) {
+	if ($Mcp?->handle($Request, $Response)) {
+		return;
+	}
 	try {
 		// Reset per-request state
 		Response::current(true);
