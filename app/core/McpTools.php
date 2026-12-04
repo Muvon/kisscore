@@ -30,6 +30,9 @@ final class McpTools {
 					'required' => $tool['required'], 'additionalProperties' => false,
 				],
 			];
+			if (!empty($tool['annotations'])) {
+				$Definition->annotations = (object)$tool['annotations'];
+			}
 			$Server->tool(
 				$Definition,
 				fn(object $Params): object => $this->dispatch($Access, $Caller, $tool, $ip, $Params)

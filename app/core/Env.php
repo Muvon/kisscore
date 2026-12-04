@@ -1,6 +1,9 @@
 <?php declare(strict_types=1);
 
-/** @phpstan-import-type Binding from McpCatalog */
+/**
+ * @phpstan-import-type Binding from McpCatalog
+ * @phpstan-import-type Publication from McpCatalog
+ */
 final class Env {
 	/** @var string[] */
 	protected static array $params = [
@@ -387,14 +390,14 @@ final class Env {
 		/** @var list<string> $zones */
 		$zones = config('common.zones');
 		foreach (static::getPHPFiles(getenv('APP_DIR') . '/actions') as $file) {
-			[$zone, $method, $summary, $routes] = self::routeAnnotations($file, $zones[0], $mcp_zone);
+			[$zone, $method, $publication, $routes] = self::routeAnnotations($file, $zones[0], $mcp_zone);
 			$action = static::getActionByFile($file);
 			foreach ($routes as [$pattern, $params]) {
-				if (isset($marked[$pattern]) || ($summary !== null && isset($map[$pattern]))) {
+				if (isset($marked[$pattern]) || ($publication !== null && isset($map[$pattern]))) {
 					throw new RuntimeException("$file: duplicate MCP route $pattern");
 				}
-				if ($summary !== null) {
-					$marked[$pattern] = compact('file', 'action', 'summary', 'method', 'params');
+				if ($publication !== null) {
+					$marked[$pattern] = compact('file', 'action', 'method', 'params') + $publication;
 				}
 				$map[$pattern] = [$zone, $method, $action, ...$params];
 			}
@@ -405,7 +408,7 @@ final class Env {
 		return $marked;
 	}
 
-	/** @return array{string,string,?string,list<array{string,list<string>}>} */
+	/** @return array{string,string,Publication|null,list<array{string,list<string>}>} */
 	private static function routeAnnotations(string $file, string $default, ?string $mcp_zone): array {
 		$content = file_get_contents($file);
 		if ($content === false) {
@@ -414,12 +417,12 @@ final class Env {
 		preg_match('/^\s*\*\s*@zone\s+(\w+)/im', $content, $match);
 		$zone = $match[1] ?? $default;
 		$method = static::parseMethodAnnotation($content);
-		$summary = $zone === $mcp_zone ? McpCatalog::summary($content) : null;
+		$publication = $zone === $mcp_zone ? McpCatalog::publication($content, $file) : null;
 		$routes = static::parseRoutes($content);
-		if ($summary !== null && sizeof($routes) !== 1) {
+		if ($publication !== null && sizeof($routes) !== 1) {
 			throw new RuntimeException("$file: @mcp requires exactly one @route");
 		}
-		return [$zone, $method, $summary, $routes];
+		return [$zone, $method, $publication, $routes];
 	}
 
 	/** @return list<array{string,list<string>}> */

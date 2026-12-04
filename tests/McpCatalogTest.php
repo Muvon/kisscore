@@ -4,10 +4,29 @@ use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
 final class McpCatalogTest extends TestCase {
-	public function testOnlyBareDocMarkerPublishes(): void {
-		$this->assertNull(McpCatalog::summary("<?php\n/*\n * @mcp\n */"));
-		$this->assertNull(McpCatalog::summary("<?php\n/**\n * @mcp off\n */"));
-		$this->assertSame('Summary.', McpCatalog::summary("<?php\n/**\n * Summary.\n * @mcp\n */"));
+	public function testOnlyDocMarkerPublishes(): void {
+		$this->assertNull(McpCatalog::publication("<?php\n/*\n * @mcp readonly\n */", '/show.php'));
+		$this->assertNull(McpCatalog::publication("<?php \$s = '/**\n * @mcp\n */';", '/show.php'));
+		$source = "<?php\r\n/**\r\n * Summary.\r\n * @mcp\r\n */";
+		$publication = McpCatalog::publication($source, '/show.php');
+		$this->assertSame(['summary' => 'Summary.', 'annotations' => []], $publication);
+	}
+
+	public static function invalidTags(): iterable {
+		yield ['off'];
+		yield ['readonly,additive'];
+		yield ['additive,destructive'];
+		yield ['openworld,closedworld'];
+		yield ['closedworld,closedworld'];
+		yield ['idempotent,'];
+		yield ["readonly\n * @mcp"];
+	}
+
+	#[DataProvider('invalidTags')]
+	public function testRejectsInvalidTag(string $tag): void {
+		$this->expectException(InvalidArgumentException::class);
+		$this->expectExceptionMessage('/show.php:');
+		McpCatalog::publication("<?php\n/**\n * @mcp $tag\n */", '/show.php');
 	}
 
 	public static function ambiguousBindings(): iterable {

@@ -4,14 +4,26 @@ KissCore can serve selected actions over MCP on its existing Swoole server. It d
 
 ## Contract for an application
 
-Add a bare `@mcp` to an existing routed action to opt it in. No tool class, second route declaration, or per-tool config is needed. The skeleton's read-only `app/actions/home.php` is already marked:
+Add `@mcp` to an existing routed action to opt it in. No tool class, second route declaration, or per-tool config is needed. The skeleton's read-only `app/actions/home.php` is already marked:
 
 ```php
 /**
+ * Return the service status.
  * @route home
- * @mcp
+ * @mcp readonly
  */
 ```
+
+Bare `@mcp` publishes without an `annotations` field. To declare hints, list them after the tag, separated by commas (for example, `@mcp destructive,idempotent`). Only explicit hints appear in `tools/list`:
+
+| Qualifier | MCP annotation |
+|---|---|
+| `readonly` | `readOnlyHint: true` |
+| `destructive` / `additive` | `destructiveHint: true` / `false` |
+| `idempotent` | `idempotentHint: true` |
+| `openworld` / `closedworld` | `openWorldHint: true` / `false` |
+
+Hints describe behavior; they do not enforce it or grant access. Init rejects unknown, repeated or conflicting hints, multiple `@mcp` tags, and write hints (`destructive`, `additive`, `idempotent`) combined with `readonly`.
 
 Configure one mount in the application's `app/config/app.yml.tpl`:
 

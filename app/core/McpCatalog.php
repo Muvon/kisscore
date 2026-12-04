@@ -1,10 +1,20 @@
 <?php declare(strict_types=1);
 
 /**
- * @phpstan-type Binding array{file:string,action:string,summary:string,method:string,params:list<string>}
- * @phpstan-type Tool array{action:string,pattern:string,segments:list<string>,method:string,description:string,types:array<string,string|list<string>>,required:list<string>}
+ * @phpstan-type Publication array{summary:string,annotations:array<string,bool>}
+ * @phpstan-type Binding array{file:string,action:string,summary:string,method:string,params:list<string>,annotations?:array<string,bool>}
+ * @phpstan-type Tool array{action:string,pattern:string,segments:list<string>,method:string,description:string,types:array<string,string|list<string>>,required:list<string>,annotations:array<string,bool>}
  */
 final class McpCatalog {
+	private const HINTS = [
+		'readonly' => ['readOnlyHint', true],
+		'destructive' => ['destructiveHint', true],
+		'additive' => ['destructiveHint', false],
+		'idempotent' => ['idempotentHint', true],
+		'openworld' => ['openWorldHint', true],
+		'closedworld' => ['openWorldHint', false],
+	];
+
 	public static function mapFile(): string {
 		return getenv('CONFIG_DIR') . '/mcp_tool_map.php';
 	}
@@ -19,15 +29,51 @@ final class McpCatalog {
 		return $zone;
 	}
 
-	/** Only a bare marker in an actual PHPDoc opts in; a string literal must never publish an action. */
-	public static function summary(string $content): ?string {
+	/** @return Publication|null */
+	public static function publication(string $content, string $file): ?array {
+		$publication = null;
 		foreach (token_get_all($content) as $token) {
-			if (is_array($token) && $token[0] === T_DOC_COMMENT && preg_match('/^\h*\*\h*@mcp\h*$/m', $token[1])) {
-				preg_match('/^\h*\*\h+([^@*\s].*)$/m', $token[1], $match);
-				return trim($match[1] ?? '');
+			if (!is_array($token) || $token[0] !== T_DOC_COMMENT) {
+				continue;
 			}
+			preg_match_all('/^\h*\*\h*@mcp\b([^\r\n]*)/m', $token[1], $tags);
+			if (!$tags[1]) {
+				continue;
+			}
+			if ($publication !== null || sizeof($tags[1]) !== 1) {
+				throw new InvalidArgumentException("$file: duplicate @mcp tag");
+			}
+			preg_match('/^\h*\*\h+([^@*\s].*)$/m', $token[1], $match);
+			$publication = [
+				'summary' => trim($match[1] ?? ''),
+				'annotations' => self::parseHints(trim($tags[1][0]), $file),
+			];
 		}
-		return null;
+		return $publication;
+	}
+
+	/** @return array<string,bool> */
+	private static function parseHints(string $hints, string $file): array {
+		$annotations = [];
+		if ($hints === '') {
+			return $annotations;
+		}
+		foreach (explode(',', $hints) as $hint) {
+			$hint = trim($hint);
+			if (!isset(self::HINTS[$hint])) {
+				throw new InvalidArgumentException("$file: Unknown @mcp hint '$hint'");
+			}
+			[$name, $value] = self::HINTS[$hint];
+			if (isset($annotations[$name])) {
+				throw new InvalidArgumentException("$file: duplicate or conflicting @mcp hint '$hint'");
+			}
+			$annotations[$name] = $value;
+		}
+		if (isset($annotations['readOnlyHint']) && (isset($annotations['destructiveHint'])
+			|| isset($annotations['idempotentHint']))) {
+			throw new InvalidArgumentException("$file: readonly cannot be combined with a write hint");
+		}
+		return $annotations;
 	}
 
 	/**
@@ -115,6 +161,7 @@ final class McpCatalog {
 			'action' => $binding['action'], 'pattern' => $pattern, 'method' => $binding['method'] ?: 'GET',
 			'description' => $binding['summary'], 'segments' => $segments,
 			'types' => $types, 'required' => $required,
+			'annotations' => $binding['annotations'] ?? [],
 		];
 	}
 }

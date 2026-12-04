@@ -195,12 +195,34 @@ mcp:
                 self.connection.close()
                 del self.connection
 
+    def test_tool_annotations(self):
+        for tag, hints in [
+            ("@mcp", None),
+            ("@mcp readonly", {"readOnlyHint": True}),
+            ("@mcp destructive, idempotent,openworld",
+             {"destructiveHint": True, "idempotentHint": True, "openWorldHint": True}),
+            ("@mcp additive,closedworld", {"destructiveHint": False, "openWorldHint": False}),
+        ]:
+            with self.subTest(tag=tag), self.mount(extra_action=f" * Example tool.\n * @route extra\n * {tag}"):
+                tools = self.rpc("tools/list", "alice")[2]["result"]["tools"]
+                by_name = {tool["name"]: tool for tool in tools}
+                self.assertIn("extra", by_name)
+                tool = by_name["extra"]
+                self.assertEqual("Example tool.", tool["description"])
+                if hints is None:
+                    self.assertNotIn("annotations", tool)
+                else:
+                    self.assertEqual(hints, tool["annotations"])
+
     def test_init_rejects_ambiguous_publication(self):
         for action, reason in [
             (" * @route another\n * @route alias\n * @mcp", "requires exactly one @route"),
             (" * @mcp", "requires exactly one @route"),
             (" * @route home", "duplicate MCP route"),
             (" * @route tools/mcp", "Reserved MCP path collision"),
+            (" * @route extra\n * @mcp readony", "Unknown @mcp hint"),
+            (" * @route extra\n * @mcp readonly,idempotent", "readonly cannot be combined"),
+            (" * @route extra\n * @mcp destructive,readonly", "readonly cannot be combined"),
         ]:
             with self.subTest(action=action), self.assertRaises(subprocess.CalledProcessError) as failure:
                 with self.mount(extra_action=action):
