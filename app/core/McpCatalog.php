@@ -3,7 +3,7 @@
 /**
  * @phpstan-type Publication array{summary:string,annotations:array<string,bool>}
  * @phpstan-type Binding array{file:string,action:string,summary:string,method:string,params:list<string>,annotations?:array<string,bool>}
- * @phpstan-type Property array{type:string|list<string>,description?:string}
+ * @phpstan-type Property array{type:string|list<string>,description?:string,default?:int|float|bool|string|array{}}
  * @phpstan-type Tool array{action:string,pattern:string,segments:list<string>,method:string,description:string,properties:array<string,Property>,required:list<string>,annotations:array<string,bool>}
  */
 final class McpCatalog {
@@ -44,13 +44,34 @@ final class McpCatalog {
 			if ($publication !== null || sizeof($tags[1]) !== 1) {
 				throw new InvalidArgumentException("$file: duplicate @mcp tag");
 			}
-			preg_match('/^\h*\*\h+([^@*\s].*)$/m', $token[1], $match);
 			$publication = [
-				'summary' => trim($match[1] ?? ''),
+				'summary' => self::summary($token[1]),
 				'annotations' => self::parseHints(trim($tags[1][0]), $file),
 			];
 		}
 		return $publication;
+	}
+
+	/**
+	 * The docblock prose before its first tag, so a model reads all of it, not only the first line.
+	 * Lines of one paragraph join with a space; a blank line starts a new paragraph.
+	 */
+	private static function summary(string $doc): string {
+		$body = preg_replace(['~^/\*\*~', '~\*/$~'], '', $doc) ?? '';
+		$paragraphs = [''];
+		foreach (preg_split('/\R/', $body) ?: [] as $line) {
+			$text = trim(preg_replace('~^\h*\*?~', '', $line) ?? '');
+			if (str_starts_with($text, '@')) {
+				break;
+			}
+			$last = array_key_last($paragraphs);
+			if ($text !== '') {
+				$paragraphs[$last] = ltrim($paragraphs[$last] . ' ' . $text);
+			} elseif ($paragraphs[$last] !== '') {
+				$paragraphs[] = '';
+			}
+		}
+		return implode("\n", array_filter($paragraphs, static fn(string $p): bool => $p !== ''));
 	}
 
 	/** @return array<string,bool> */
@@ -79,7 +100,7 @@ final class McpCatalog {
 
 	/**
 	 * @param array<string,Binding> $bindings
-	 * @param array<string,array<array{name:string,type:string,description?:string}>> $imports
+	 * @param array<string,array<array{name:string,type:string,default?:?string,description?:string}>> $imports
 	 * @return array<string,Tool>
 	 */
 	public static function compile(array $bindings, array $imports): array {
@@ -101,7 +122,7 @@ final class McpCatalog {
 	}
 
 	/**
-	 * @param array<array{name:string,type:string,description?:string}> $imports
+	 * @param array<array{name:string,type:string,default?:?string,description?:string}> $imports
 	 * @return array<string,Property>
 	 */
 	private static function argumentProperties(array $imports, string $file): array {
@@ -118,6 +139,17 @@ final class McpCatalog {
 			$property = ['type' => $type];
 			if (isset($param['description'])) {
 				$property['description'] = $param['description'];
+			}
+			// No default means the action expects the caller to send it; a default makes it optional.
+			$default = $param['default'] ?? null;
+			if ($default !== null) {
+				$property['default'] = match ($type) {
+					'integer' => (int)$default,
+					'number' => (float)$default,
+					'boolean' => $default === 'true',
+					'string' => $default,
+					default => [],
+				};
 			}
 			$properties[$param['name']] = $property;
 		}
@@ -163,6 +195,9 @@ final class McpCatalog {
 		if ($required !== $binding['params']) {
 			throw new InvalidArgumentException("$file: capture count mismatch");
 		}
+		$without_default = static fn(array $property): bool => !array_key_exists('default', $property);
+		$required = [...$required, ...array_keys(array_filter($properties, $without_default))];
+		$required = array_values(array_unique($required));
 		return [
 			'action' => $binding['action'], 'pattern' => $pattern, 'method' => $binding['method'] ?: 'GET',
 			'description' => $binding['summary'], 'segments' => $segments,
