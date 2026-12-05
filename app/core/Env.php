@@ -47,7 +47,9 @@ final class Env {
 	 * @return void
 	 */
 	public static function pruneLogs(): void {
-		$days = (int)(getenv('LOG_RETENTION_DAYS') ?: 30);
+		// Not `?: 30`: "0" is falsy in PHP and would turn "keep everything" into 30 days.
+		$setting = getenv('LOG_RETENTION_DAYS');
+		$days = $setting === false || $setting === '' ? 30 : (int)$setting;
 		$dir = getenv('LOG_DIR');
 		if ($days <= 0 || !is_string($dir) || !is_dir($dir)) {
 			return;
@@ -57,10 +59,12 @@ final class Env {
 		// within the same second at deploy time, so a file may vanish mid-loop.
 		set_error_handler(static fn(): bool => true);
 		try {
-			foreach (glob($dir . '/20????????-*.log') ?: [] as $file) {
-				if (filemtime($file) < $cutoff) {
-					unlink($file);
+			// YYYYMMDD- prefix: "20" plus six more date digits.
+			foreach (glob($dir . '/20??????-*.log') ?: [] as $file) {
+				if (filemtime($file) >= $cutoff) {
+					continue;
 				}
+				unlink($file);
 			}
 		} finally {
 			restore_error_handler();

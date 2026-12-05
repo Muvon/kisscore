@@ -139,6 +139,33 @@ final class EnvTest extends TestCase {
 		return [$cnf, $tpl];
 	}
 
+	public function testPruneLogsRemovesOnlyOldDatedLogsAndZeroKeepsAll(): void {
+		$dir = sys_get_temp_dir() . '/kiss-prune-' . bin2hex(random_bytes(4));
+		mkdir($dir);
+		$old = time() - 40 * 86400;
+		foreach (['20260101-money.log' => $old, '20261201-app.log' => time(), 'php-errors.log' => $old] as $name => $mtime) {
+			touch($dir . '/' . $name, $mtime);
+		}
+		$env = self::snapshotEnv();
+		$retention = getenv('LOG_RETENTION_DAYS');
+		try {
+			putenv('LOG_DIR=' . $dir);
+			putenv('LOG_RETENTION_DAYS=0');
+			Env::pruneLogs();
+			$this->assertFileExists($dir . '/20260101-money.log');
+			putenv('LOG_RETENTION_DAYS=30');
+			Env::pruneLogs();
+			$this->assertFileDoesNotExist($dir . '/20260101-money.log');
+			$this->assertFileExists($dir . '/20261201-app.log');
+			$this->assertFileExists($dir . '/php-errors.log');
+		} finally {
+			self::restoreEnv($env);
+			putenv($retention === false ? 'LOG_RETENTION_DAYS' : 'LOG_RETENTION_DAYS=' . $retention);
+			array_map('unlink', glob($dir . '/*') ?: []);
+			rmdir($dir);
+		}
+	}
+
 	private static function isConfigCurrent(string $cnf, string $tpl): bool {
 		$method = new ReflectionMethod(Env::class, 'isConfigCurrent');
 		return (bool)$method->invoke(null, $cnf, $tpl);
