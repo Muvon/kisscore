@@ -311,6 +311,7 @@ dependencies and return native `[err, data]` tuples.
 
 - [doc/routing.md](doc/routing.md) — routing reference
 - [doc/mcp.md](doc/mcp.md) — publish selected actions as OAuth-protected MCP tools
+- [doc/oauth.md](doc/oauth.md) — run your own OAuth 2.1 authorization server (plugin; the app declares its models)
 
 ## Docker
 

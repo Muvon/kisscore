@@ -21,10 +21,11 @@ final readonly class McpResource {
 	private McpTools $Tools;
 
 	/**
+	 * The host of `mcp.oauth.resource` is the public host the endpoint answers on: it may sit behind a
+	 * proxy and differ from the zone's own host. Requests for any other host get 404 (see serve()).
 	 * @param Mount $mount
-	 * @param list<string> $hosts allowed shared-listener zone hosts
 	 */
-	public function __construct(array $mount, private string $path, string $target_host, array $hosts) {
+	public function __construct(array $mount, private string $path, string $target_host) {
 		if (!extension_loaded('mcp') || !class_exists(Mcp\HttpServer::class)) {
 			throw new RuntimeException('Enabled MCP requires ext-mcp and muvon/mcp');
 		}
@@ -33,7 +34,7 @@ final readonly class McpResource {
 		$this->issuer = $oauth['issuer'] ?? '';
 		self::url($this->issuer, false);
 		$url = self::url($this->resource, true);
-		if (($url['path'] ?? '') !== $path || ($hosts && !in_array($url['host'], $hosts, true))) {
+		if (($url['path'] ?? '') !== $path) {
 			throw new InvalidArgumentException('mcp.oauth.resource must identify the configured mount');
 		}
 		$this->host = strtolower($url['host']) . (isset($url['port']) ? ':' . $url['port'] : '');

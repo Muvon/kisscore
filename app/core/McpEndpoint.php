@@ -41,10 +41,9 @@ final readonly class McpEndpoint {
 		$domain = config('common.domain');
 		$zone = McpCatalog::zone();
 		$target_host = "$zone.$domain";
-		$hosts = $zone === 'www' ? [$target_host, $domain] : [$target_host];
 		$this->other_hosts = self::otherHosts($domain, $zone);
 		$this->Resource = ($mount['enabled'] ?? false) === true
-		? new McpResource($mount, $this->path, $target_host, $this->port === null ? $hosts : [])
+		? new McpResource($mount, $this->path, $target_host)
 		: null;
 	}
 
@@ -82,11 +81,20 @@ final readonly class McpEndpoint {
 		$path = config('mcp.path', '/mcp');
 		/** @var string $domain */
 		$domain = config('common.domain');
-		$host = McpCatalog::zone() . '.' . $domain;
-		foreach ([$path, '/.well-known/oauth-protected-resource' . $path] as $reserved) {
-			if (file_exists(getenv('STATIC_DIR') . $reserved)
-				|| (config('mcp.port', null) === null && Router::match($reserved, $host) !== null)) {
-				throw new InvalidArgumentException("Reserved MCP path collision: $reserved");
+		$hosts = [McpCatalog::zone() . '.' . $domain];
+		// The public host may belong to another zone; a route it explicitly declares would shadow the mount.
+		/** @var string $resource */
+		$resource = config('mcp.oauth.resource', '');
+		$public = parse_url($resource, PHP_URL_HOST);
+		if (is_string($public) && in_array(strtolower($public), self::otherHosts($domain, McpCatalog::zone()), true)) {
+			$hosts[] = strtolower($public);
+		}
+		foreach ($hosts as $host) {
+			foreach ([$path, '/.well-known/oauth-protected-resource' . $path] as $reserved) {
+				if (file_exists(getenv('STATIC_DIR') . $reserved)
+					|| (config('mcp.port', null) === null && Router::match($reserved, $host) !== null)) {
+					throw new InvalidArgumentException("Reserved MCP path collision: $reserved");
+				}
 			}
 		}
 	}

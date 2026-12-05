@@ -84,7 +84,9 @@ mcp:
     issuer: https://auth.example.com
 ```
 
-Implement `McpAccess` in the configured provider class (no required constructor arguments). Keep it stateless: never store a request's token or caller on the instance. Actions can read their verified principal from `McpTools::caller()`; ordinary HTTP calls return null there. `resource` is the canonical client-facing URL, including the mount path and non-default port; it is not the socket bind address. Configure it from trusted deployment settings, not request headers. Register that resource and its allowed scopes with the issuer. Configure the application's verifier to trust that issuer for that resource. Merely setting an issuer URL does not make a generic login token valid for MCP.
+Implement `McpAccess` in the configured provider class (no required constructor arguments). Keep it stateless: never store a request's token or caller on the instance. Actions can read their verified principal from `McpTools::caller()`; ordinary HTTP calls return null there. `resource` is the canonical client-facing URL, including the mount path and non-default port; it is not the socket bind address. Its host is the only `Host` the endpoint answers on (any other gets 404) and need not be the zone's own host, so a proxy's public host works; tools still dispatch in the configured zone. Configure it from trusted deployment settings, not request headers. Register that resource and its allowed scopes with the issuer. Configure the application's verifier to trust that issuer for that resource. Merely setting an issuer URL does not make a generic login token valid for MCP.
+
+An application without an identity service can run the authorization server itself with the `Plugin\Auth\OAuth` plugin: see [doc/oauth.md](oauth.md).
 
 | Endpoint | Owner | Contract |
 |---|---|---|

@@ -37,11 +37,12 @@ def port():
 
 class Mount(unittest.TestCase):
     @contextlib.contextmanager
-    def mount(self, dedicated=False, enabled=True, configured=True, package=True, issuer=ISSUER, php=None, extra_action=None, extra_config="", extra_body="return ok(1);"):
+    def mount(self, dedicated=False, enabled=True, configured=True, package=True, issuer=ISSUER, php=None, extra_action=None, extra_config="", extra_body="return ok(1);", public_url=None):
         api = port()
         listener = port() if dedicated else api
-        host = f"127.0.0.1:{listener}"
-        resource = f"http://{host}/tools/mcp"
+        # public_url: the client-facing resource, e.g. behind a TLS proxy whose host is no zone host.
+        resource = public_url or f"http://127.0.0.1:{listener}/tools/mcp"
+        host = urlsplit(resource).netloc
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             shutil.copytree(REPO / "skel/app", root / "app")
@@ -194,6 +195,24 @@ mcp:
             finally:
                 self.connection.close()
                 del self.connection
+
+    def test_action_refusal_is_a_tool_result(self):
+        action = " * @route refuse\n * @mcp"
+        with self.mount(extra_action=action, extra_body="err('e_forbidden', ['need' => 'use_mcp'])->unwrap();"):
+            result = self.rpc("tools/call", "alice", name="refuse", arguments={})[2]["result"]
+            self.assertTrue(result["isError"])
+            self.assertEqual('e_forbidden: {"need":"use_mcp"}', result["content"][0]["text"])
+
+    def test_public_host_behind_proxy(self):
+        url = "https://ex211.example.test/tools/mcp"
+        with self.mount(public_url=url):
+            metadata = self.http("/.well-known/oauth-protected-resource/tools/mcp")[2]
+            self.assertEqual(url, metadata["resource"])
+            self.assertEqual(401, self.http("/tools/mcp", "")[0])
+            for host in ["127.0.0.1", "www.127.0.0.1", "other.test"]:
+                self.assertEqual(404, self.http("/tools/mcp", "", {"Host": host})[0])
+            result = self.rpc("tools/call", "alice", name="read", arguments={"id": 2})[2]["result"]
+            self.assertEqual("alice", json.loads(result["content"][0]["text"])[-1])
 
     def test_parameter_defaults_and_descriptions(self):
         action = """ * @route extra
