@@ -25,7 +25,23 @@ return ['user' => $user->getData()];
 | `@route pattern: params` | URL pattern with regex groups mapped to named params | `@route api/users/(\d+): id` |
 | `@zone name` | Subdomain zone (defaults to first zone in config) | `@zone api` |
 | `@var type $name` | Parameter type hint (auto-typified) | `@var int $user_id` |
-| `@param type $name default` | Same as @var, with optional default value | `@param string $format json` |
+| `@param [type] $name=literal description` | Same as `@var`; with a default the type can be inferred | `@param $format="json" Response format` |
+
+In action and trigger docblocks, write defaults with `=`. With no assignment, text after the name is the parameter description, **not a default**. For example, migrate `@var string $format json` to `@var string $format="json"` to preserve its old default. Re-run `bin/init` before reloading workers.
+
+```php
+/**
+ * @var $limit=10 Maximum results per page
+ * @var $title="hello world" Display title
+ * @param $alias='hello world' Alternate title
+ * @var $items=[] Items to include
+ * @var $rate=0.5234234 Sampling rate
+ * @var bool $enabled=false Enable processing
+ * @var int $id Record identifier
+ */
+```
+
+Defaults are literals, not PHP expressions: integer, float, quoted string, `true`/`false`, or empty array (`[]`). Quote strings even if they contain no spaces. Inside a quoted string only the matching quote and backslash can be escaped; variables are not interpolated. If neither a type nor a default is provided, init fails. A description is optional and runs to the end of the line.
 
 ## Pattern Examples
 
@@ -115,7 +131,7 @@ Parameters from routes are strings. Use `@var` / `@param` annotations to auto-ca
 /**
  * @route order/(\d+): order_id
  * @var int $order_id
- * @var string $format json
+ * @var string $format="json" Response format
  */
 // $order_id is int, $format defaults to "json"
 ```

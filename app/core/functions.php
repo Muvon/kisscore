@@ -5,14 +5,14 @@
  * @param string $param
  * @return mixed
  */
-function config(string $param): mixed {
+function config(string $param, mixed $default = null): mixed {
 	/** @var array<string, mixed> $config */
 	static $config = [];
 	if ($config === []) {
 		$config = include getenv('CONFIG_DIR') . '/config.php';
 	}
 
-	return $config[$param];
+	return func_num_args() > 1 ? ($config[$param] ?? $default) : $config[$param];
 }
 
 /**

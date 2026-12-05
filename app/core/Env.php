@@ -1,5 +1,10 @@
 <?php declare(strict_types=1);
 
+/**
+ * @phpstan-import-type Param from ParamAnnotation
+ * @phpstan-import-type Binding from McpCatalog
+ * @phpstan-import-type Publication from McpCatalog
+ */
 final class Env {
 	/** @var string[] */
 	protected static array $params = [
@@ -24,11 +29,46 @@ final class Env {
 	public static function init(?string $root = null): void {
 		static::initConfig($root);
 		static::generateActionMap();
-		static::generateURIMap();
-		static::generateParamMap();
+		$bindings = static::generateURIMap();
+		$imports = static::generateParamMap();
+		static::generateMcpToolMap($bindings, $imports);
 		static::generateTriggerMap();
 		static::generateConfigs();
+		McpEndpoint::validateRoutes();
 		static::prepareDirs();
+		static::pruneLogs();
+	}
+
+	/**
+	 * Delete dated log files older than LOG_RETENTION_DAYS (default 30, 0 keeps everything).
+	 * Runs at every container start, so dated logs never pile up without a host logrotate.
+	 * Top-level YYYYMMDD-*.log only: trades/, setups/ and daemons/ are records, not logs.
+	 *
+	 * @return void
+	 */
+	public static function pruneLogs(): void {
+		// Not `?: 30`: "0" is falsy in PHP and would turn "keep everything" into 30 days.
+		$setting = getenv('LOG_RETENTION_DAYS');
+		$days = $setting === false || $setting === '' ? 30 : (int)$setting;
+		$dir = getenv('LOG_DIR');
+		if ($days <= 0 || !is_string($dir) || !is_dir($dir)) {
+			return;
+		}
+		$cutoff = time() - $days * 86400;
+		// handleError turns any warning into an exception, and a dozen containers start
+		// within the same second at deploy time, so a file may vanish mid-loop.
+		set_error_handler(static fn(): bool => true);
+		try {
+			// YYYYMMDD- prefix: "20" plus six more date digits.
+			foreach (glob($dir . '/20??????-*.log') ?: [] as $file) {
+				if (filemtime($file) >= $cutoff) {
+					continue;
+				}
+				unlink($file);
+			}
+		} finally {
+			restore_error_handler();
+		}
 	}
 
 	/**
@@ -290,6 +330,21 @@ final class Env {
 	}
 
 	/**
+	 * Generate the MCP tool catalog from the existing route bindings and action imports.
+	 *
+	 * @param array<string,Binding> $bindings
+	 * @param array<string,list<Param>> $imports
+	 */
+	protected static function generateMcpToolMap(array $bindings, array $imports): void {
+		if (config('mcp.enabled', false) !== true) {
+			return;
+		}
+
+		$tool_map = McpCatalog::compile($bindings, $imports);
+		static::store(McpCatalog::mapFile(), $tool_map);
+	}
+
+	/**
 	 * Generate all configs for configurable plugins. It includes all plugin/_/configure.php files
 	 *
 	 * @return void
@@ -359,42 +414,60 @@ final class Env {
 	}
 
 	/**
-	 * Generate URI route map from action annotations
-	 *
-	 * @return void
+	 * Generate URI route map and collect opted-in bindings before route keys can be overwritten.
+	 * @return array<string,Binding>
 	 */
-	protected static function generateURIMap(): void {
+	protected static function generateURIMap(): array {
+		$marked = [];
 		$map = [];
-		/** @var array<string> $zones */
+		$mcp_zone = config('mcp.enabled', false) === true ? McpCatalog::zone() : null;
+		/** @var list<string> $zones */
 		$zones = config('common.zones');
-		$default_zone = $zones[0];
 		foreach (static::getPHPFiles(getenv('APP_DIR') . '/actions') as $file) {
-			$content = file_get_contents($file);
-			if (false === $content) {
-				throw new Exception("Failed to read file: $file");
-			}
-
-			$zone = $default_zone;
-			if (preg_match('/^\s*\*\s*@zone\s+(\w+)/im', $content, $zoneMatch)) {
-				$zone = $zoneMatch[1];
-			}
-
-			$method = static::parseMethodAnnotation($content);
-
-			if (!preg_match_all('/^\s*\*\s*@route\s+([^:]+?)(:(.+))?$/ium', $content, $m)) {
-				continue;
-			}
-
-			foreach (array_keys($m[0]) as $k) {
-				$pattern = trim($m[1][$k]);
-				$params  = isset($m[2][$k]) && $m[2][$k] ? array_map('trim', explode(',', substr($m[2][$k], 1))) : [];
-				array_unshift($params, static::getActionByFile($file));
-				$map[$pattern] = [$zone, $method, ...$params];
+			[$zone, $method, $publication, $routes] = self::routeAnnotations($file, $zones[0], $mcp_zone);
+			$action = static::getActionByFile($file);
+			foreach ($routes as [$pattern, $params]) {
+				if (isset($marked[$pattern]) || ($publication !== null && isset($map[$pattern]))) {
+					throw new RuntimeException("$file: duplicate MCP route $pattern");
+				}
+				if ($publication !== null) {
+					$marked[$pattern] = compact('file', 'action', 'method', 'params') + $publication;
+				}
+				$map[$pattern] = [$zone, $method, $action, ...$params];
 			}
 		}
 		/** @var string $uri_map_file */
 		$uri_map_file = config('common.uri_map_file');
 		static::store($uri_map_file, $map);
+		return $marked;
+	}
+
+	/** @return array{string,string,Publication|null,list<array{string,list<string>}>} */
+	private static function routeAnnotations(string $file, string $default, ?string $mcp_zone): array {
+		$content = file_get_contents($file);
+		if ($content === false) {
+			throw new RuntimeException("Failed to read file: $file");
+		}
+		preg_match('/^\s*\*\s*@zone\s+(\w+)/im', $content, $match);
+		$zone = $match[1] ?? $default;
+		$method = static::parseMethodAnnotation($content);
+		$publication = $zone === $mcp_zone ? McpCatalog::publication($content, $file) : null;
+		$routes = static::parseRoutes($content);
+		if ($publication !== null && sizeof($routes) !== 1) {
+			throw new RuntimeException("$file: @mcp requires exactly one @route");
+		}
+		return [$zone, $method, $publication, $routes];
+	}
+
+	/** @return list<array{string,list<string>}> */
+	private static function parseRoutes(string $content): array {
+		preg_match_all('/^\s*\*\s*@route\s+([^:]+?)(:(.+))?$/ium', $content, $matches, PREG_SET_ORDER);
+		$routes = [];
+		foreach ($matches as $match) {
+			$params = empty($match[3]) ? [] : array_map('trim', explode(',', $match[3]));
+			$routes[] = [trim($match[1]), $params];
+		}
+		return $routes;
 	}
 
 	/**
@@ -431,26 +504,22 @@ final class Env {
 	/**
 	 * Generate parameters map from annotations in actions and triggers files
 	 *
-	 * @return void
+	 * @return array<string,list<Param>> Action imports.
 	 */
-	protected static function generateParamMap(): void {
+	protected static function generateParamMap(): array {
 		/** @var string $param_map_file */
 		$param_map_file = config('common.param_map_file');
 		/** @var string $trigger_param_file */
 		$trigger_param_file = config('common.trigger_param_file');
-		$map_files = [
-			'actions'  => $param_map_file,
-			'triggers' => $trigger_param_file,
-		];
-		foreach ($map_files as $folder => $map_file) {
-			$map = static::extractParamsFromFiles(getenv('APP_DIR') . '/' . $folder);
-			static::store($map_file, $map);
-		}
+		$actions = static::extractParamsFromFiles(getenv('APP_DIR') . '/actions');
+		static::store($param_map_file, $actions);
+		static::store($trigger_param_file, static::extractParamsFromFiles(getenv('APP_DIR') . '/triggers'));
+		return $actions;
 	}
 
 	/**
 	 * @param string $dir
-	 * @return array<string, array<array{name: string, type: string, default: ?string}>>
+	 * @return array<string,list<Param>>
 	 */
 	protected static function extractParamsFromFiles(string $dir): array {
 		$map = [];
@@ -459,24 +528,11 @@ final class Env {
 			if ($content === false) {
 				continue;
 			}
-			// Tolerate an optional PHPDoc generic suffix on the base type
-			// (`array<int,string>`) so value-typed @param/@var annotations keep the
-			// static analyser happy while we still extract + typify on the base
-			// type alone. Mirrors the runtime extractor in Input::extractTypified().
-			// The suffix is matched lazily within its own line: a greedy match ran
-			// into the next annotation, so one generic param swallowed the next.
-			if (!preg_match_all('/^\s*\*\s*@(?:param|var)\s+([a-z]+)(?:<[^\n]*?>)?\s+(.+?)$/ium', $content, $m)) {
+			$params = ParamAnnotation::parse($content, $file);
+			if ($params === []) {
 				continue;
 			}
-
-			foreach (array_keys($m[0]) as $k) {
-				$param = substr(strtok($m[2][$k], ' '), 1);
-				$map[$file][] = [
-					'name'    => $param,
-					'type'    => $m[1][$k],
-					'default' => trim(substr($m[2][$k], strlen($param) + 1)) ?: null,
-				];
-			}
+			$map[$file] = $params;
 		}
 		return $map;
 	}
