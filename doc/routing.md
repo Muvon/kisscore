@@ -1,6 +1,6 @@
 # Routing
 
-KissCore uses annotation-based routing. Routes are defined in action files and compiled to a fast lookup map.
+kisscore uses annotation-based routing. Routes are defined in action files and compiled to a fast lookup map.
 
 ## Route Annotations
 

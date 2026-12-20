@@ -6,12 +6,12 @@ use Composer\Script\Event;
 use Composer\IO\IOInterface;
 
 /**
- * KC (KissCore) Composer installer and project initializer
+ * kisscore Composer installer and project initializer
  */
 class Installer
 {
     /**
-     * Initialize KC after composer install/update
+     * Initialize kisscore after composer install/update
      * This runs automatically after composer install/update
      */
     public static function init(Event $event): void
@@ -21,15 +21,15 @@ class Installer
         $packageDir = dirname($vendorDir) . '/vendor/muvon/kisscore';
 
         if (!is_dir($packageDir)) {
-            $io->write('<info>KissCore package directory not found, skipping initialization</info>');
+            $io->write('<info>kisscore package directory not found, skipping initialization</info>');
             return;
         }
 
-        $io->write('<info>KC initialized successfully</info>');
+        $io->write('<info>kisscore initialized successfully</info>');
     }
 
     /**
-     * Create new KC project with skeleton files
+     * Create new kisscore project with skeleton files
      * Run with: composer run-script kisscore-create-project
      */
     public static function createProject(Event $event): void
@@ -40,7 +40,7 @@ class Installer
         $packageDir = $vendorDir . '/muvon/kisscore';
 
         if (!is_dir($packageDir)) {
-            $io->writeError('<error>KissCore package not found</error>');
+            $io->writeError('<error>kisscore package not found</error>');
             return;
         }
 
@@ -48,12 +48,12 @@ class Installer
         $binDir = $packageDir . '/bin';
 
         if (!is_dir($skelDir)) {
-            $io->writeError('<error>Skeleton directory not found in KissCore package</error>');
+            $io->writeError('<error>Skeleton directory not found in kisscore package</error>');
             return;
         }
 
         // Ask for confirmation
-        if (!$io->askConfirmation('<question>This will copy KC skeleton files to your project. Continue? (y/N)</question> ', false)) {
+        if (!$io->askConfirmation('<question>This will copy kisscore skeleton files to your project. Continue? (y/N)</question> ', false)) {
             $io->write('<comment>Project creation cancelled</comment>');
             return;
         }
@@ -92,7 +92,7 @@ class Installer
         // Create .env file if it doesn't exist
         $envFile = $rootDir . '/.env';
         if (!file_exists($envFile)) {
-            $envContent = "# KC Environment Configuration\n";
+            $envContent = "# kisscore Environment Configuration\n";
             $envContent .= "APP_DIR=" . $rootDir . "/app\n";
             $envContent .= "CONFIG_DIR=" . $rootDir . "/app/config\n";
             $envContent .= "STATIC_DIR=" . $rootDir . "/app/static\n";
@@ -104,7 +104,7 @@ class Installer
             $io->write('<info>Created .env file</info>');
         }
 
-        $io->write('<success>KC project created successfully!</success>');
+        $io->write('<success>kisscore project created successfully!</success>');
         $io->write('<comment>Next steps:</comment>');
         $io->write('<comment>1. Configure your app/config files</comment>');
         $io->write('<comment>2. Run: php app/main.php to start your application</comment>');

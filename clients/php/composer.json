@@ -1,6 +1,6 @@
 {
 	"name": "muvon/kisscore-client",
-	"description": "PHP client for KissCore API",
+	"description": "PHP client for kisscore API",
 	"type": "library",
 	"license": "MIT",
 	"require": {

@@ -3,8 +3,8 @@
 namespace KissCore;
 
 /**
- * KissCore API Client
- * Raw cURL client for KissCore [err, data] response protocol
+ * kisscore API Client
+ * Raw cURL client for kisscore [err, data] response protocol
  */
 final class Client {
 	private string $base_url;

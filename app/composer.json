@@ -1,6 +1,6 @@
 {
 	"name": "muvon/kisscore",
-	"description": "Muvon KISScore is blazing fast single file packed must have things to rapid development",
+	"description": "Muvon kisscore is blazing fast single file packed must have things to rapid development",
 	"license": "MIT",
 	"autoload": {
 		"psr-4": {

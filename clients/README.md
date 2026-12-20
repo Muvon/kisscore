@@ -1,8 +1,8 @@
-# KissCore API Clients
+# kisscore API Clients
 
-Client libraries for the KissCore `[err, data]` response protocol.
+Client libraries for the kisscore `[err, data]` response protocol.
 
-All KissCore API responses follow a consistent format:
+All kisscore API responses follow a consistent format:
 
 ```json
 [null, {"user": {"id": 1, "name": "John"}}]   // success
@@ -111,6 +111,6 @@ err, users = api.get('/users', query={'page': 1, 'limit': 20})
 Each client should:
 1. Accept a base URL and options (headers, timeout, callbacks)
 2. Provide `get`, `post`, `put`, `delete` methods
-3. Return `[err, data]` tuple matching the KissCore protocol
+3. Return `[err, data]` tuple matching the kisscore protocol
 4. Handle network errors as error codes (e.g., `e_timeout`, `e_network`)
 5. Have zero external dependencies

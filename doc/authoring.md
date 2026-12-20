@@ -1,23 +1,25 @@
-# Authoring KissCore applications
+# Authoring kisscore applications
 
-Write strict PHP 8.5+ actions as files under `app/actions/`. KissCore includes the matched file and uses its return value; don't echo the response or declare a controller. The scaffold's `app/actions/home.php` is the minimal example for `/`.
+Write strict PHP 8.5+ actions as files under `app/actions/`. kisscore includes the matched file and uses its return value; don't echo the response or declare a controller. The scaffold's `app/actions/home.php` is the minimal example for `/`.
 
 ## Copyable action
 
-Save as `app/actions/user_preview.php`:
+Save as `app/actions/user_preview.php`. Put `@route` and `@method` on star-prefixed lines in an ordinary `/* ... */` comment: kisscore scans those lines without requiring PHPDoc, while PHPStan interprets PHPDoc `@method` as a magic-method declaration. Put typed `@var` imports in a separate `/** ... */` block immediately before the action code.
 
 ```php
 <?php declare(strict_types=1);
 
-/**
+/*
  * @route user/([0-9]{1,9}): user_id
  * @route profile/([0-9]{1,9}): user_id
  * @route member/([0-9]{1,9}): user_id
  * @method GET
+ */
+
+/**
  * @var int $user_id
  * @var int $limit = 10
  */
-
 if ($user_id < 1) {
 	return err('e_invalid_user_id:400');
 }
@@ -33,19 +35,71 @@ On the default zone, `GET /user/42`, `GET /profile/42`, and `GET /member/42` all
 
 ## Routing and input
 
-- **Capture:** `@route` matches the path without outer slashes or query. Names after `:` bind regex captures **by position**. Ordinary HTTP actions can use multiple distinct route patterns in one file and reuse capture names across them; [MCP exports](mcp.md) require exactly one route. `bin/init --check` rejects duplicate names within one pattern. Captures are strings and overwrite same-named input, so `?user_id=99` cannot override `/user/42`.
-- **Import:** `@var` and `@param` create locals from `Input` before the file runs. Use a framework type such as `int` or `string` and optionally `= literal` (number, quoted string, `true`, `false`, or `[]`; not PHP expressions). Missing or null input uses the default; without one, the importer starts with `''`. Numeric imports cast values rather than strictly validating them, even in strict PHP; the example checks the resulting range, not the original input format.
-- **Raw value:** `Input::get('key')` returns the parsed value before import coercion, or `null` for absent/null; `Input::get()` returns the whole parameter map if you need to distinguish absence from an explicit null. The scaffold takes query values before same-named body values, then routing applies captures. Validate raw shape where coercion would hide bad input, and validate business constraints explicitly.
+- **Capture:** `@route` matches the path without outer slashes or query. Names after `:` bind regex captures **by position**. Ordinary HTTP actions can use multiple distinct route patterns in one file and reuse capture names across them; [MCP exports](mcp.md) require exactly one route. `bin/init --check` accepts repeated declarations of the same pattern in one HTTP action only when the ordered capture names are identical. It rejects the same pattern across action files or with different capture bindings (including a different order), and it rejects duplicate names within a single binding. Captures are strings and overwrite same-named input, so `?user_id=99` cannot override `/user/42`.
+- **Action scope:** `App::getImportVarsArgs()` reads the compiled parameter map; `App` gets those values from `Input` and extracts them into local variables before including the action. In the example, `@var int $user_id` imports the named capture as an int, and `@var int $limit = 10` imports the input or defaults to 10 if missing or null. An explicit default must be a literal (number, quoted string, `true`, `false`, or `[]`); without one, the importer starts with `''` before coercion. Use `Request::current()` (or a request accessor such as `Request::method()`), `Response::current()` and `Input::get()` rather than relying on incidental include-scope locals such as `$Request` or `$Response`.
+- **Annotation scope:** `ParamAnnotation` scans the entire file for lines starting with `* @var` or `* @param` (allowing indentation), not just the route block. Keep intended imports together and move helpers with their own PHPDoc out of action files to avoid accidental imports. `@param` is a runtime import alternative, not a PHPStan local-variable declaration; prefer typed `@var` for auto locals. A generic such as `array<int>` only imports an `array`; it does not check element types. Validate elements before relying on that PHPDoc claim.
+- **Raw value:** `Input::get('key')` returns the parsed value before import coercion, or `null` for absent/null; `Input::get()` returns the whole parameter map if you need to distinguish absence from an explicit null. The scaffold takes query values before same-named body values, then routing applies captures. Imports coerce even in a file starting with `declare(strict_types=1);`. Narrow raw `mixed` with checks such as `is_string()` or `is_int()` and validate the representation before casting when it matters. The example checks the imported range, not the original format.
 - **Method:** Omitting `@method` allows any method. A mismatch skips the action and sends 405 with `Allow` and `{"error":"e_method_not_allowed"}`, not a Result tuple.
 
 ## Results
 
-Return `ok($data)` or `err('e_name', $context)` for the `[error, data]` protocol (JSON by default, MessagePack when selected). Use nonempty `e_` keys: propagate a downstream error unchanged with `if ($result->err) { return $result; }`; read `$result->res` only on success. `unwrap()` throws on a truthy error. An optional single `:status` suffix on the error key sets a supported 4xx/5xx status immediately and is stripped from the payload; without an existing error status, a truthy error returned by the action gets 400.
+Return `ok($data)` or `err('e_name', $context)` for the `[error, data]` protocol (JSON by default, MessagePack when selected). Success has a null error, but the framework checks **truthiness**, not nullness: propagate a failure with `if ($result->err) { return $result; }`. `unwrap()` throws `ResultError` for a truthy error; `unwrapOr()` returns its fallback on the same condition. Use nonempty `e_` keys, never `''` or `'0'`. Read `->res` as a success value only after checking; a falsey success payload is valid, and a failure may carry context.
 
-## Worker state, config, and workflow
+Keep non-HTTP use cases on plain error keys. At the action boundary, an optional single `:status` suffix (as in the example) sets a supported 4xx/5xx status immediately and is stripped from the error key. Without an existing error status, a truthy error returned by the action gets 400. Expose only client-safe error context.
 
-- **Request state:** Swoole workers stay alive and can serve overlapping requests. Keep per-request values in action locals or the framework's coroutine-local request APIs. The scaffold resets `Response::current()` and installs the current request's input, cookie, and request metadata; don't retain request data in globals, statics, or long-lived service properties.
-- **Config:** Edit `app/config/app.yml.tpl`, not compiled PHP. Read dot keys with `config('server.port')` or supply a fallback as the second argument for a possibly absent/null key. Treat config as process-level, not request state.
-- **Check vs compile:** From the app root, `bin/init --check` scans action annotations without executing actions or writing compiled files. It reports route/parameter errors and warns on captures without a local import (an explicit `Input::get()` read is valid); it is not a PHP linter. Run `bin/init` after action additions, annotation edits, or config changes to rebuild compiled config and maps, then restart any running server to pick them up.
+## Decide where the code belongs
 
-See [routing](routing.md) for the full routing reference.
+| Layer | Owns |
+| --- | --- |
+| Action | Route and method, raw input validation, actor resolution from trusted authentication state, HTTP status and response adaptation. Imported values do not validate the request, and a submitted owner ID does not identify the actor. |
+| Domain use case | Who can do what to which record, transitions and cross-record invariants, coordination and the fields a public read may expose. Accept a verified actor explicitly (including an explicit guest case where permitted). |
+| Model and database | Row representation, per-field rules, storage and constraints. Model validation doesn't authorize a write; a schema column being writable doesn't mean the caller may write it. Build the save payload explicitly from fields approved for that mutation and actor; never forward the request map. Derive owner, state and other server-owned values on the server. |
+
+Keep a local read with trivial policy and projection in its action. Extract a named service operation once multiple adapters need the same policy or a use case coordinates reads, writes or effects. Don't wrap every model call in a service. Multiple `@route` patterns are aliases only when the same imports, method, policy and response apply. When an identifier needs different validation or resolution (ID vs slug), or a contract needs a different response, use separate adapters that call the same use case rather than branching by route inside a shared action.
+
+### Worked case: task detail and publishing
+
+The ZenTask task service illustrates the read split: internal `get(id)` calls `TaskModel::get()`, checks `exists()` and returns the model. Public `fetch(id)` loads account, AI and tool relations with `Item::fetcher(...)->dispatch()`, rejects missing or inaccessible tasks, filters the result and returns **projected data**, not the model. `fetchBySlug(slug)` resolves the ID and calls `fetch(id)`: a slug is not another path around the access check.
+
+- **Read:** the ID and slug actions validate their own raw shapes and resolve the authenticated actor (or guest). In new code, pass that actor into the shared public read explicitly. Build both responses from the same explicit allowlist of fields the actor may see, including nested relation fields; do not serialize the internal model or rely on removing known private fields. When access only needs base fields, check it before expensive enrichment.
+- **Write:** for `POST /tasks/{id}/publish`, the action validates the ID and resolves the actor. On shard 0, the publish use case locks the row with `TaskModel::getForUpdate($id)` in `DB::transaction()`, checks ownership and state on that row, and returns the Result of saving the server-selected state change. For this example, an authorized replay on an already published task succeeds without another write or publication event. A different forbidden transition conflicts. The model validates the state field, not who can publish. The action maps known failures to its HTTP contract and returns the public projection on success.
+- **After the outermost commit:** only the caller that owns the outer transaction should invalidate the task-detail cache or schedule indexing, after `DB::transaction()` returns successfully. Success from a nested call does not commit; a replay with no state change has nothing to publish. If indexing must survive a crash between commit and enqueue, persist publication intent in the same database transaction and have a worker deliver it idempotently. Don't put the HTTP call or enqueue inside the locked section.
+
+## Models and reads under load
+
+- Use one row shape per concrete model: e.g. `@extends Model<array{id: int, account_id: int, slug: string, published_at: string|null}>` if those are its actual exposed fields and types. That type feeds array access, `getData()`, `getList()` and `getByIds()`; don't redeclare it per method or use it as the public response shape. Use `Result<TaskModel>` for a model lookup and type the public result as its actual projection. Keep shapes aligned with schema, defaults and transforms.
+- Choose `NumericIdTrait` or `StringIdTrait` to match storage and identifiers. Assign distinct `IdWorker` slots to concurrent ID-generating processes sharing an ID space, including across hosts; the scaffold assigns local Swoole worker IDs, not deployment-wide slots. `bin/init` builds the field cache under `env/etc/model` from the configured database for concrete `App\<Domain>\<Name>Model` classes discovered in `app/src/<Domain>/*Model.php`. Run it against the migrated schema and restart workers: field metadata is memoized.
+- `Model::save()` filters by schema fields, runs rules, transforms values and writes. `rules()` validators return Results; on insert missing rule fields are passed as null, on update only supplied rule fields run. Keep cross-field transitions in the use case and race-sensitive uniqueness and integrity in database constraints. `Model::get()` returns a model even when absent; check `exists()`.
+- **List:** validate filters and allowlist sort choices. Bound page and limit, order by an indexed stable key with a unique tie-breaker, and avoid counting unless the contract needs it. `Model::getList($conditions, $order, $offset, $limit)` is offset-based; use it for bounded shallow pages. For new large or hot collections, use an indexed keyset query with an opaque cursor tied to the filter/order, an explicit default and maximum, and a next cursor only when another page exists. Keep existing paging contracts compatible.
+- **Relations and bulk work:** use `getByIds()` on bounded chunks of distinct IDs, or the list/item fetcher for supported batched relation mappings. Page first, then load only relations for that page; cap nested lists and handle absent related rows. Don't query inside a per-row loop or fetch everything and slice in PHP. Database results are buffered, so bound both query results and job batches.
+
+## Transactions, cache and effects
+
+- **Writes:** bind values through `DB::query()` parameters and allowlist identifiers separately. Prefer a single conditional update for a single state change when you can verify its outcome; for read–check–write, use `Model::getForUpdate()` inside the transaction (it locks and throws if the row is missing). Acquire multiple locks in a consistent order. Don't assume a prior plain or cached read is current.
+- **Transaction scope:** `DB::transaction()` takes a callback returning `Result<T>`, unwraps it before commit, rolls back on a throw and rethrows, including `ResultError` from `err()`. It does **not** return the failed Result to the caller. Nested calls in the same coroutine join the outer transaction, without savepoints. Only the outermost call commits; run post-commit effects after it returns successfully, never after an inner success. Don't catch and swallow an inner failure if the outer unit must roll back. Only shard 0 is covered. Translate known failures outside the unit; don't treat every storage exception as a business conflict.
+- **Cache:** the database owns truth. `Model::get($id, true)` saves a mutable model in a process-local static map, and a later `get($id)` can read that map even with the default false argument. Avoid the opt-in map for mutable/request-specific records. Keep actor-specific projections out of shared keys unless keyed by their full authorization scope; prefer caching neutral data and checking policy on each request. Invalidate application caches after commit; model cache invalidation during a write is not commit-aware. Use bounded TTLs and plan for cache misses, failed invalidation and stale refills; do not rely on a cache for permission or write correctness.
+- **Triggers and jobs:** `trigger_event()` includes mapped handlers synchronously; no queue, isolation or durable retry is implied. `Lib\Queue::add()` returns `bool`: handle false and surface or record delivery failure as appropriate. Enqueue success is not processing success. In `Queue::fetch()`, exactly false from the handler requests release; other returns request deletion, so don't return an error Result expecting a retry. Keep jobs bounded and idempotent, pass IDs rather than mutable request objects, and supervise workers and repeated failures.
+- **Outbound I/O:** set `request_connect_timeout` and `request_timeout` in `Fetch::new()` in seconds (defaults 5 and 30); choose values inside the caller's latency budget. Enable TLS peer verification with `request_ssl_verify => 1` (default off), bound fan-out even with `multi()`, and check the returned Result and upstream payload shape. Map errors without leaking upstream bodies or internals; a timed-out write may already have happened, so only retry when safe.
+
+## PHP, worker state, config, and workflow
+
+- **PHP 8.5:** use native parameter and return types and promoted readonly properties for typed values where useful; reserve PHPDoc for details PHP cannot express (row/projection shapes, `Result<T>`). [Strict typing](https://www.php.net/manual/en/language.types.declarations.php#language.types.declarations.strict) is caller-side for scalar arguments, not input validation. Mark new must-consume results with [`#[\NoDiscard]`](https://www.php.net/manual/en/class.nodiscard.php) where ignoring them is a bug (`ok()` and `err()` already have it). PHP 8.5 warns on a discarded value; use `(void)` only for deliberate discards, not to hide failures. Don't rely on PHP 8.6 syntax.
+- **Request state:** Swoole workers stay alive and can serve overlapping requests. Keep per-request values in action locals or coroutine-local request APIs. The scaffold resets `Response::current()` and installs the current request's input, cookie and request metadata. `container()` stores process-level values and memoizes closure factories; use it for stateless services or concurrency-safe infrastructure, never for the current actor, a request or a mutable per-request client.
+- **Config:** edit `app/config/app.yml.tpl`, not compiled PHP. Read dot keys with `config('server.port')` or supply a fallback for an absent/null key. Treat config as process-level, not request state.
+- **Compile:** run `bin/init` after action, annotation, config or schema changes, then restart workers. Old generated maps can leave an import missing or give it an old type or default; `bin/init --check` does not refresh maps.
+- **Tests:** on PHP 8.5, cover the behavior affected. At the HTTP boundary, assert raw-input rejection, methods/statuses, and equivalent access and projections for ID and slug, including unauthenticated and unauthorized callers. Test model rules separately from authorization. Use real database integration tests for constraints, rollback and concurrent writes on separate connections; exercise overlapping requests in a long-lived worker, cache invalidation and queue/HTTP failure paths where used. For hot paths, check query counts and plans at realistic page sizes, and measure latency and failure recovery under representative concurrency before rollout.
+
+### Checks from the app root
+
+During development, use cheap, targeted checks as needed: lint changed PHP files with `php -l`, use `bin/init --check` for route or import edits, and run focused tests for the behavior affected. Run the heavier PHPStan and PHPCS checks only at feature finalization, on the integrated change—not after each edit.
+
+| Command | What it checks |
+| --- | --- |
+| `php -l app/actions/home.php` | PHP 8.5 syntax only; substitute each changed PHP file. |
+| `bin/init --check` | Route and import annotations; warns on captures without a local import (explicit `Input::get()` is valid). Does not execute actions or write generated files. |
+| `bin/codestyle-analyze` | PHPStan static analysis. The scaffold's `phpstan.neon` covers `app/src` and `app/actions`, inheriting level 9. The wrapper invokes `vendor/bin/phpstan`; the app must install PHPStan as a dev dependency because the scaffold does not declare it. |
+| `bin/codestyle-check` | PHPCS style rules; needs app-installed PHPCS and `ruleset.xml`. |
+
+Keep level 9: narrow `mixed` at the boundary, give services native types, and use PHPDoc only for types the code actually guarantees. Fix undefined locals at the import or assignment and fix type findings at the source; don't add blanket casts, suppressions or baseline entries to pass analysis.
+
+See [routing](routing.md), [models](model.md), [database](database.md), and the [HTTP client](http-client.md) for API details.

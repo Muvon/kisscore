@@ -3,7 +3,7 @@
 /**
  * The global test DSL — `test()` + `assert_*()`. Deliberately global (not a
  * base class) so a test file reads as plain top-to-bottom code with zero
- * boilerplate, exactly the hand-rolled style KISScore apps already use. Loaded
+ * boilerplate, exactly the hand-rolled style kisscore apps already use. Loaded
  * once by `KC\Test\Kit::load()`; every definition is `function_exists`-guarded
  * so an app that already ships its own copies keeps working unchanged.
  *

@@ -1,4 +1,4 @@
-"""KissCore API Client — zero-dependency Python client for [err, data] protocol."""
+"""kisscore API Client — zero-dependency Python client for [err, data] protocol."""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ KissResult = tuple[str | None, Any]
 
 
 class Client:
-    """KissCore API client using stdlib urllib (zero dependencies).
+    """kisscore API client using stdlib urllib (zero dependencies).
 
     Usage:
         api = Client('https://api.example.com', headers={'Authorization': 'Bearer token'})

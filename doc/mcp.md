@@ -1,6 +1,6 @@
-# MCP tools from KissCore actions
+# MCP tools from kisscore actions
 
-KissCore can serve selected actions over MCP on its existing Swoole server. It does not require MCP packages or open a mount unless configured.
+kisscore can serve selected actions over MCP on its existing Swoole server. It does not require MCP packages or open a mount unless configured.
 
 ## Contract for an application
 
@@ -69,7 +69,7 @@ When enabled, fail init with the action file and reason for a marked action with
 
 ## OAuth: link the mount to an authorization server
 
-Interactive OAuth is a v1 requirement, not a later alternative to API keys. KissCore is the **resource server**. The application chooses an OAuth 2.1 **authorization server** that can issue access tokens for this MCP resource; this may be an existing identity service. No OAuth code is required in annotated actions.
+Interactive OAuth is a v1 requirement, not a later alternative to API keys. kisscore is the **resource server**. The application chooses an OAuth 2.1 **authorization server** that can issue access tokens for this MCP resource; this may be an existing identity service. No OAuth code is required in annotated actions.
 
 Example config for a public API-zone mount:
 
@@ -90,9 +90,9 @@ An application without an identity service can run the authorization server itse
 
 | Endpoint | Owner | Contract |
 |---|---|---|
-| `/mcp` (or configured path) | KissCore | Protected Streamable HTTP. Missing/invalid token: HTTP 401 with a Bearer challenge pointing to resource metadata. No redirect or login HTML. |
-| `GET /.well-known/oauth-protected-resource/mcp` | KissCore | Unauthenticated RFC 9728 JSON with `resource`, `authorization_servers: [issuer]`, and supported scopes where applicable. Derive the well-known suffix from the actual mount path. Reserve it like the mount; expose it only when enabled, on the same intended listener/host. |
-| Issuer discovery, authorization, token and optional registration endpoints | OAuth provider | Publish RFC 8414 or OIDC discovery. Handle client registration, browser login/consent, code exchange, and refresh when granted. These URLs are discovered, not hard-coded as KissCore routes. |
+| `/mcp` (or configured path) | kisscore | Protected Streamable HTTP. Missing/invalid token: HTTP 401 with a Bearer challenge pointing to resource metadata. No redirect or login HTML. |
+| `GET /.well-known/oauth-protected-resource/mcp` | kisscore | Unauthenticated RFC 9728 JSON with `resource`, `authorization_servers: [issuer]`, and supported scopes where applicable. Derive the well-known suffix from the actual mount path. Reserve it like the mount; expose it only when enabled, on the same intended listener/host. |
+| Issuer discovery, authorization, token and optional registration endpoints | OAuth provider | Publish RFC 8414 or OIDC discovery. Handle client registration, browser login/consent, code exchange, and refresh when granted. These URLs are discovered, not hard-coded as kisscore routes. |
 | Registered redirect URI | MCP client | Receives the authorization code. A desktop client can use its own loopback callback; the MCP server does not need an `/oauth/callback` action. |
 
 **Wire flow:** (1) The client connects to the MCP URL and receives `WWW-Authenticate: Bearer resource_metadata="https://api.example.com/.well-known/oauth-protected-resource/mcp"`. (2) It fetches that metadata, discovers the issuer endpoints, and uses a registered client ID or a registration mechanism supported by both parties. (3) It opens the issuer's authorization endpoint with code flow, PKCE S256, the canonical `resource`, requested scopes and registered redirect URI. The provider sends the user back to the client; the client validates the response and exchanges the code plus verifier at the token endpoint, again naming the resource. (4) The client retries MCP with `Authorization: Bearer <access-token>`. When granted a refresh token, it renews at the issuer, never at the MCP endpoint.
@@ -103,7 +103,7 @@ An application without an identity service can run the authorization server itse
 
 ## Protocol implementation: our PHP extension
 
-Use the two layers from the sibling `../php-ext-mcp` project: **ext-mcp** supplies native protocol support backed by rmcp; its **muvon/mcp** Composer package supplies the PHP server classes. Loading `mcp.so` alone does not autoload those classes. MCP-enabled apps must have the matching package available to their autoloader; keep the base KissCore install independent of it. No third-party PHP MCP SDK, PSR-7 bridge or sidecar is required.
+Use the two layers from the sibling `../php-ext-mcp` project: **ext-mcp** supplies native protocol support backed by rmcp; its **muvon/mcp** Composer package supplies the PHP server classes. Loading `mcp.so` alone does not autoload those classes. MCP-enabled apps must have the matching package available to their autoloader; keep the base kisscore install independent of it. No third-party PHP MCP SDK, PSR-7 bridge or sidecar is required.
 
 Cache only the compiled action descriptors per worker. After authenticating a request, construct a request-local `Mcp\Server` and register the caller's visible tools with `Server::tool(object $definition, callable $handler)`. Supply an object-valued `inputSchema`; take business arguments from `$params->arguments`, not the surrounding protocol metadata. Validate them against the compiled contract and recheck action permission before dispatch. The built-in list enumerates the registered tools: never attach caller-specific registrations to a shared mutable server.
 
@@ -112,14 +112,14 @@ Pass that server, the allowed origins and the configured mount path to `Mcp\Http
 ## Connection, identity and dispatch
 
 1. **Connect.** The client is given one URL: the zone's API URL plus the configured path in shared mode, or the dedicated listener URL. Target the extension's stateless Streamable HTTP revision `2026-07-28`: support `server/discover`, `tools/list` and `tools/call`, and advertise tools only. Let `Mcp\HttpServer` handle protocol framing, per-request version metadata and routing-header checks. Its HTTP host rejects legacy `initialize`; do not promise `2025-11-25` HTTP clients or silently downgrade them.
-2. **Authenticate every request to the MCP transport.** The app provides a verifier for bearer tokens issued for this MCP resource and maps them to the app's caller identity. Require HTTPS for remote clients (HTTP is acceptable on loopback) and validate Origin when supplied. Missing/invalid token: 401 and a bearer challenge, not a tool result. For interactive clients use MCP protected-resource metadata and the app's OAuth provider; a private client can instead be provisioned with a suitable token. No token in the URL, arguments or logs; no forwarding MCP tokens to another service. Issuing credentials is not a KissCore responsibility.
+2. **Authenticate every request to the MCP transport.** The app provides a verifier for bearer tokens issued for this MCP resource and maps them to the app's caller identity. Require HTTPS for remote clients (HTTP is acceptable on loopback) and validate Origin when supplied. Missing/invalid token: 401 and a bearer challenge, not a tool result. For interactive clients use MCP protected-resource metadata and the app's OAuth provider; a private client can instead be provisioned with a suitable token. No token in the URL, arguments or logs; no forwarding MCP tokens to another service. Issuing credentials is not a kisscore responsibility.
 3. **Authorize list and call.** The app supplies a coarse permission check on (caller, action). Filter the list with it and recheck it for every call, even one made without listing. Treat hidden tools like unknown tools. Only the catalog may select the target. Per-record checks remain in the existing API; publication and discovery are not grants. Do not publish an action until its existing identity and ingress checks can be preserved.
 4. **Execute once.** Separate the execution portion of `App::process()` from its HTTP encoder. Both transports must use that executor for method enforcement, capture precedence, `Input::get()`/typification, action execution and outcome status. The action sees the target URI and method and the authenticated caller, not `POST /mcp` or the JSON-RPC envelope. Isolate its Request, Input, Response and caller context from the outer transport and other Swoole coroutines. Never cache caller-bound handlers, filtered lists or credentials across requests.
 5. **Present the outcome.** HTTP remains unchanged, including MessagePack and explicit error statuses. MCP returns text content for text, and JSON text for structured values (including scalar/list payloads from `ok()`). An action error or failure status becomes a tool result with `isError: true`, preserving the public error code and safe details. Do not relay action cookies, response headers or stack traces. Malformed RPC and unknown tools are protocol errors; invalid arguments to a known tool are tool errors. No implicit retry of side-effecting actions.
 
 ## Running the integration tests
 
-On a development host with KissCore's Composer dependencies, PHP 8.5.13 NTS, Swoole 6.3.0, ext-yaml, Python 3 and OpenSSL:
+On a development host with kisscore's Composer dependencies, PHP 8.5.13 NTS, Swoole 6.3.0, ext-yaml, Python 3 and OpenSSL:
 
 ```sh
 # With the matching mcp.so and swoole.so enabled in PHP:
@@ -140,7 +140,7 @@ Production HTTPS must terminate at a trusted ingress; restrict direct network ac
 
 5. **Final round only — ship ext-mcp in every PHP runtime image in `../docker-hub`.** Inventory all PHP images in the release matrix (including CLI, FPM, Alpine and RHEL variants and published architectures). Pin the tested extension source and lockfile; build against each target's PHP headers, module ABI, thread-safety mode, libc and architecture. Install `mcp.so` in the extension directory and enable it by default for each shipped SAPI. An optional installer command alone does not meet this requirement. Image presence must not publish any MCP endpoint.
 
-   Gate the release on load checks **inside each final image**, not the builder: `php --ri mcp` and a call to `Mcp\NativeProtocol::version()`; confirm FPM loads the module where shipped. Test the matching PHP package and a Swoole-hosted tool call in the supported KissCore image. The extension currently documents Linux x86-64 NTS PHP 8.5.13 and 8.6.0, with Swoole hosting on 8.5.13 only; the image repository also contains older PHP recipes. Any release target outside demonstrated support needs a port and a passing check, or an explicit release-scope decision, not a silent skip. Do not mark the image rollout complete until the entire agreed matrix passes.
+   Gate the release on load checks **inside each final image**, not the builder: `php --ri mcp` and a call to `Mcp\NativeProtocol::version()`; confirm FPM loads the module where shipped. Test the matching PHP package and a Swoole-hosted tool call in the supported kisscore image. The extension currently documents Linux x86-64 NTS PHP 8.5.13 and 8.6.0, with Swoole hosting on 8.5.13 only; the image repository also contains older PHP recipes. Any release target outside demonstrated support needs a port and a passing check, or an explicit release-scope decision, not a silent skip. Do not mark the image rollout complete until the entire agreed matrix passes.
 
 **Before enabling a production app:** identify the pilot app's OAuth issuer, supported client registration method, caller verifier and action-permission check. The framework should not invent either the app's identity model or a second permission system.
 

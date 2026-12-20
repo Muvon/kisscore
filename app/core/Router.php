@@ -1,7 +1,7 @@
 <?php declare(strict_types=1);
 
 /**
- * Swoole Router for KissCore
+ * Swoole Router for kisscore
  */
 final class Router
 {

@@ -1,6 +1,6 @@
 /**
- * KissCore API Client
- * Zero-dependency TypeScript client for KissCore [err, data] response protocol
+ * kisscore API Client
+ * Zero-dependency TypeScript client for kisscore [err, data] response protocol
  */
 
 export type KissResult<T> = [null, T] | [string, unknown];
@@ -86,7 +86,7 @@ export function createClient(baseUrl: string, opts: ClientOptions = {}): KissCli
 			return ['e_invalid_response', null] as KissResult<T>;
 		}
 
-		// KissCore protocol: [err, data]
+		// kisscore protocol: [err, data]
 		if (!Array.isArray(parsed) || parsed.length !== 2) {
 			return ['e_invalid_response', parsed] as KissResult<T>;
 		}

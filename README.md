@@ -1,4 +1,4 @@
-# KissCore
+# kisscore
 
 > Swoole-based PHP framework for rapid API development — async, high-performance, zero bloat.
 
@@ -8,9 +8,9 @@
 
 **Contents:** [Why](#why-kisscore) · [Quick Start](#quick-start) · [Requirements](#requirements) · [Structure](#project-structure) · [Core Concepts](#core-concepts) · [Coroutine Safety](#coroutine-safety) · [API Reference](#api-reference) · [CLI Tools](#cli-tools) · [Swoole](#swoole-integration) · [Clients](#api-clients) · [Docs](#documentation) · [Docker](#docker) · [Contributing](#contributing)
 
-## Why KissCore?
+## Why kisscore?
 
-Most PHP frameworks bootstrap themselves on every request. KissCore runs as a
+Most PHP frameworks bootstrap themselves on every request. kisscore runs as a
 memory-resident [Swoole](https://www.swoole.co.uk/) server: config and route maps are compiled
 to plain PHP arrays at init, files load once at startup, and requests are served
 without per-request framework overhead.
@@ -203,7 +203,7 @@ trigger_event('user.registered', ['user_id' => $id, 'email' => $email]);
 
 ## Coroutine Safety
 
-KissCore runs on Swoole with coroutine handling enabled per worker. Anything
+kisscore runs on Swoole with coroutine handling enabled per worker. Anything
 per-request is stored via the `Coro` helper (coroutine-local state), so concurrent
 requests inside one worker can't clobber each other:
 
@@ -293,7 +293,7 @@ Errors produce a nonzero exit status. The check does not load app config, connec
 
 ## Swoole Integration
 
-KissCore runs as a memory-resident Swoole HTTP server. Files are loaded once at
+kisscore runs as a memory-resident Swoole HTTP server. Files are loaded once at
 startup — no per-request overhead.
 
 **Per-request state reset** is handled automatically in `main.php`:
@@ -316,7 +316,7 @@ dependencies and return native `[err, data]` tuples.
 
 ## Documentation
 
-- [doc/authoring.md](doc/authoring.md) — KissCore application authoring reference for AI agents
+- [doc/authoring.md](doc/authoring.md) — kisscore application authoring reference for AI agents
 - [doc/routing.md](doc/routing.md) — routing reference
 - [doc/mcp.md](doc/mcp.md) — publish selected actions as OAuth-protected MCP tools
 - [doc/oauth.md](doc/oauth.md) — run your own OAuth 2.1 authorization server (plugin; the app declares its models)

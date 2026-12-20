@@ -2,9 +2,9 @@
 <?php declare(strict_types=1);
 
 /**
- * KC Project Initializer
+ * kisscore Project Initializer
  *
- * This script initializes a new KC project by copying skeleton files
+ * This script initializes a new kisscore project by copying skeleton files
  * and setting up the basic directory structure.
  *
  * Usage:
@@ -59,7 +59,7 @@ function createProject(): void
     $packageDir = $vendorDir . '/muvon/kisscore';
 
     if (!is_dir($packageDir)) {
-        fwrite(STDERR, "Error: KC package not found. Make sure it's installed via Composer.\n");
+        fwrite(STDERR, "Error: kisscore package not found. Make sure it's installed via Composer.\n");
         exit(1);
     }
 
@@ -67,12 +67,12 @@ function createProject(): void
     $binDir = $packageDir . '/bin';
 
     if (!is_dir($skelDir)) {
-        fwrite(STDERR, "Error: Skeleton directory not found in KC package.\n");
+        fwrite(STDERR, "Error: Skeleton directory not found in kisscore package.\n");
         exit(1);
     }
 
     // Ask for confirmation
-    echo "This will copy KC skeleton files to your project.\n";
+    echo "This will copy kisscore skeleton files to your project.\n";
     echo "Continue? (y/N): ";
     $handle = fopen("php://stdin", "r");
     $line = fgets($handle);
@@ -117,7 +117,7 @@ function createProject(): void
     // Create .env file if it doesn't exist
     $envFile = $rootDir . '/.env';
     if (!file_exists($envFile)) {
-        $envContent = "# KC Environment Configuration\n";
+        $envContent = "# kisscore Environment Configuration\n";
         $envContent .= "APP_DIR=" . $rootDir . "/app\n";
         $envContent .= "CONFIG_DIR=" . $rootDir . "/app/config\n";
         $envContent .= "STATIC_DIR=" . $rootDir . "/app/static\n";
@@ -129,7 +129,7 @@ function createProject(): void
         echo "Created .env file\n";
     }
 
-    echo "\nKC project created successfully!\n";
+    echo "\nkisscore project created successfully!\n";
     echo "\nNext steps:\n";
     echo "1. Configure your app/config files\n";
     echo "2. Run: php app/main.php to start your application\n";
@@ -168,11 +168,11 @@ function copyDirectory(string $source, string $destination): void
 
 function showHelp(): void
 {
-    echo "KC Project Initializer\n\n";
+    echo "kisscore Project Initializer\n\n";
     echo "Usage:\n";
     echo "  kisscore-init <command>\n\n";
     echo "Commands:\n";
-    echo "  init, create-project  Initialize a new KC project\n";
+    echo "  init, create-project  Initialize a new kisscore project\n";
     echo "  help                  Show this help message\n\n";
     echo "Examples:\n";
     echo "  ./vendor/bin/kisscore-init init\n";
