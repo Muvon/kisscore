@@ -94,17 +94,19 @@ final class Router
 		foreach (static::$routes as $route) {
 			/** @var string $pattern */
 			$pattern = $route['pattern'];
-			$regex = '/^' . str_replace('/', '\/', $pattern) . '$/';
-
 			static::$compiled[] = [
 				'pattern' => $pattern,
-				'regex' => $regex,
+				'regex' => self::routeRegex($pattern),
 				'zone' => $route['zone'],
 				'method' => $route['method'] ?? '',
 				'action' => $route['action'],
 				'params' => $route['params'] ?? [],
 			];
 		}
+	}
+
+	public static function routeRegex(string $pattern): string {
+		return '/^' . str_replace('/', '\/', $pattern) . '$/';
 	}
 
 	/**

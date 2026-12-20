@@ -275,6 +275,7 @@ transformers. ID strategies via `NumericIdTrait` / `StringIdTrait`.
 
 ```bash
 bin/init                   # Compile config + generate route/param/trigger maps
+bin/init --check           # Check action contracts without initializing the app
 bin/php-exec "code"        # Execute PHP in app context
 bin/php-exec script.php    # Execute PHP file in app context
 bin/php-exec-one script    # Same but with file locking (single instance)
@@ -284,6 +285,11 @@ bin/codestyle-check        # PHPCS code style check
 bin/codestyle-fix          # PHPCS auto-fix
 bin/codestyle-analyze      # PHPStan level 9 analysis
 ```
+
+`bin/init --check` reads `app/actions` (or `skel/app/actions` in a framework checkout without app actions).
+It reports duplicate route patterns, invalid route regexes, capture/name mismatches, and invalid annotation defaults with file and line numbers.
+A named capture without `@var` or `@param` is only a warning: the action can read it with `Input::get()`.
+Errors produce a nonzero exit status. The check does not load app config, connect to the database, start Swoole, execute actions, or write generated files.
 
 ## Swoole Integration
 

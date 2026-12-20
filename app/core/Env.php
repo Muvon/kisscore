@@ -442,7 +442,7 @@ final class Env {
 		return $marked;
 	}
 
-	/** @return array{string,string,Publication|null,list<array{string,list<string>}>} */
+	/** @return array{string,string,Publication|null,list<array{string,list<string>,int}>} */
 	private static function routeAnnotations(string $file, string $default, ?string $mcp_zone): array {
 		$content = file_get_contents($file);
 		if ($content === false) {
@@ -459,13 +459,18 @@ final class Env {
 		return [$zone, $method, $publication, $routes];
 	}
 
-	/** @return list<array{string,list<string>}> */
-	private static function parseRoutes(string $content): array {
-		preg_match_all('/^\s*\*\s*@route\s+([^:]+?)(:(.+))?$/ium', $content, $matches, PREG_SET_ORDER);
+	/** @return list<array{string,list<string>,int}> Pattern, names and annotation byte offset. */
+	public static function parseRoutes(string $content): array {
+		preg_match_all(
+			'/^\s*\*\s*\K@route\s+([^:]+?)(:(.+))?$/ium',
+			$content,
+			$matches,
+			PREG_SET_ORDER | PREG_OFFSET_CAPTURE
+		);
 		$routes = [];
 		foreach ($matches as $match) {
-			$params = empty($match[3]) ? [] : array_map('trim', explode(',', $match[3]));
-			$routes[] = [trim($match[1]), $params];
+			$params = empty($match[3][0]) ? [] : array_map('trim', explode(',', $match[3][0]));
+			$routes[] = [trim($match[1][0]), $params, $match[0][1]];
 		}
 		return $routes;
 	}
@@ -579,7 +584,7 @@ final class Env {
 	 * @param string $dir
 	 * @return string[]
 	 */
-	protected static function getPHPFiles(string $dir): array {
+	public static function getPHPFiles(string $dir): array {
 		assert(is_dir($dir));
 		// Recursively collect *.php, following symlinks (replaces `find -L`) — no
 		// shell dependency, portable, and immune to spaces/quoting in $dir.
