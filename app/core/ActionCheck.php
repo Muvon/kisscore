@@ -50,7 +50,13 @@ final class ActionCheck {
 		}
 
 		$declared = $this->declaredParameters($content, $file);
+		$bindings = [];
 		foreach (Env::parseRoutes($content) as [$pattern, $names, $offset]) {
+			if (in_array($names, $bindings[$pattern] ?? [], true)) {
+				continue;
+			}
+
+			$bindings[$pattern][] = $names;
 			$line = substr_count($content, "\n", 0, $offset) + 1;
 			$this->checkRoute("$file:$line", $pattern, $names, $declared);
 		}
@@ -113,7 +119,16 @@ final class ActionCheck {
 			return;
 		}
 
-		if ($declared === null) {
+		$name_counts = array_count_values($names);
+		foreach ($name_counts as $name => $count) {
+			if ($count < 2) {
+				continue;
+			}
+
+			$this->error($location, "Route '$pattern' repeats capture name '$name'; use distinct names.");
+		}
+
+		if ($declared === null || sizeof($name_counts) !== sizeof($names)) {
 			return;
 		}
 

@@ -316,6 +316,7 @@ dependencies and return native `[err, data]` tuples.
 
 ## Documentation
 
+- [doc/authoring.md](doc/authoring.md) — KissCore application authoring reference for AI agents
 - [doc/routing.md](doc/routing.md) — routing reference
 - [doc/mcp.md](doc/mcp.md) — publish selected actions as OAuth-protected MCP tools
 - [doc/oauth.md](doc/oauth.md) — run your own OAuth 2.1 authorization server (plugin; the app declares its models)

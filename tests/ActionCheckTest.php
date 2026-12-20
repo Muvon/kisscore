@@ -50,6 +50,40 @@ PHP);
 		$this->assertSame([0, "Actions checked: 1, errors: 0, warnings: 0\n"], $this->check($init));
 	}
 
+	public static function sameActionBindings(): iterable {
+		yield 'exact repeat' => [
+			'id',
+			0,
+			"Actions checked: 1, errors: 0, warnings: 0\n",
+		];
+		yield 'conflicting capture name' => [
+			'other',
+			1,
+			"error: app/actions/user.php:6: Duplicate route 'user/(\d+)'; first defined at app/actions/user.php:3.\n"
+			. "Actions checked: 1, errors: 1, warnings: 0\n",
+		];
+	}
+
+	#[DataProvider('sameActionBindings')]
+	public function testRoutesCanAliasOneAction(string $name, int $status, string $output): void {
+		$this->install('bin/init', 'vendor/muvon/kisscore');
+		mkdir($this->project . '/app/actions', 0700, true);
+		$source = <<<'PHP'
+<?php
+/**
+ * @route user/(\d+): id
+ * @route users/(\d+): id
+ * @route profile/(\d+): id
+ * @route user/(\d+): %s
+ * @var int $id
+ * @var int $other
+ */
+PHP;
+		file_put_contents($this->project . '/app/actions/user.php', sprintf($source, $name));
+
+		$this->assertSame([$status, $output], $this->check('bin/init'));
+	}
+
 	public function testErrorsReportLocationsAndNonzeroStatus(): void {
 		$this->install('bin/init', 'vendor/muvon/kisscore');
 		mkdir($this->project . '/app/actions', 0700, true);
@@ -93,6 +127,33 @@ PHP);
 		);
 		$this->assertStringEndsWith("Actions checked: 2, errors: 6, warnings: 0\n", $output);
 		$this->assertSame([$status, $output], $this->check('bin/init'));
+	}
+
+	public static function duplicateCaptureDefaults(): iterable {
+		yield 'valid default' => ['1', 1];
+		yield 'invalid default' => ['"wrong"', 2];
+	}
+
+	#[DataProvider('duplicateCaptureDefaults')]
+	public function testDuplicateCaptureNamesAreErrors(string $default, int $errors): void {
+		$this->install('bin/init', 'vendor/muvon/kisscore');
+		mkdir($this->project . '/app/actions', 0700, true);
+		$source = <<<'PHP'
+<?php
+/**
+ * @route pair/(\d+)/(\d+): id, id
+ * @var int $id=%s
+ */
+PHP;
+		file_put_contents($this->project . '/app/actions/pair.php', sprintf($source, $default));
+
+		[$status, $output] = $this->check('bin/init');
+		$this->assertSame(1, $status);
+		$this->assertStringContainsString(
+			"error: app/actions/pair.php:3: Route 'pair/(\d+)/(\d+)' repeats capture name 'id'; use distinct names.",
+			$output
+		);
+		$this->assertStringEndsWith("Actions checked: 1, errors: $errors, warnings: 0\n", $output);
 	}
 
 	public function testTrailingColonIsReportedOnlyByCheck(): void {
