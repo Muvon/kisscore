@@ -38,10 +38,20 @@ final readonly class Result {
 	 * into any `Result<X>` slot. `$res` is optional error *context*, not a
 	 * success payload. The constructor binds `T` to the `mixed` context value,
 	 * so the `never` narrowing is asserted here rather than inferred.
+	 *
+	 * Pass a plain `e_` key or append one `:code` for a 4xx or 5xx status
+	 * supported by Response::status().
+	 * The suffix immediately sets the current HTTP status and is removed from
+	 * the stored key.
 	 * @return self<never>
 	 */
 	#[\NoDiscard]
 	public static function err(string $err, mixed $res = null): self {
+		$pos = strpos($err, ':');
+		if ($pos !== false) {
+			Response::current()->status((int)substr($err, $pos + 1));
+			$err = substr($err, 0, $pos);
+		}
 		/** @phpstan-ignore-next-line err() narrows the payload to never; see above */
 		return new self($err, $res);
 	}

@@ -188,7 +188,7 @@ final class Muvon {
 		}
 		[$err, $res] = $Res->unwrap();
 		if ($err) {
-			return err($err, $res);
+			return new Result($err, $res);
 		}
 
 		/** @var Result<mixed> */

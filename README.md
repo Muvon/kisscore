@@ -152,6 +152,7 @@ $value = $result->unwrapOr($default); // returns default if error
 // In actions — return directly as JSON response
 return ok(['users' => $users]);       // [null, {"users": [...]}]
 return err('e_invalid_input');        // ["e_invalid_input", null]
+return err('e_not_found:404');        // HTTP 404, ["e_not_found", null]
 
 // Checking
 if ($result->err) {

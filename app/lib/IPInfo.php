@@ -35,7 +35,7 @@ final class IPInfo {
 		}
 
 		if (!is_string($response)) {
-			return err('e_curl_error: Unexpected error occurred');
+			return new Result('e_curl_error: Unexpected error occurred', null);
 		}
 
 		// close cURL resource, and free up system resources

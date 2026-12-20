@@ -3,6 +3,35 @@
 use PHPUnit\Framework\TestCase;
 
 final class ResultTest extends TestCase {
+	protected function tearDown(): void {
+		Response::current(true);
+	}
+
+	public function testErrHelperSetsResponseStatusAndStripsSuffix(): void {
+		$Response = Response::current(true);
+		$Result = err('e_error:414');
+
+		$this->assertSame(414, $Response->getStatus());
+		$this->assertSame('e_error', $Result->err);
+	}
+
+	public function testErrFactorySetsResponseStatusAndKeepsContext(): void {
+		$Response = Response::current(true)->status(404);
+		$Result = Result::err('e_error_list:409', ['name_taken']);
+
+		$this->assertSame(409, $Response->getStatus());
+		$this->assertSame(['e_error_list', ['name_taken']], $Result->toArray());
+	}
+
+	public function testErrWithoutStatusSuffixKeepsResponseStatusAndContext(): void {
+		$Response = Response::current(true)->status(404);
+
+		$Result = err('e_error', ['name_taken']);
+
+		$this->assertSame(['e_error', ['name_taken']], $Result->toArray());
+		$this->assertSame(404, $Response->getStatus());
+	}
+
 	public function testOkCarriesValueAndUnwraps(): void {
 		$Result = ok(['id' => 1]);
 		$this->assertNull($Result->err);
