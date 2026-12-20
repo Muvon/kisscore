@@ -168,11 +168,12 @@ final class Muvon {
 	}
 
 	/**
-	 * Internal function that uses trait to communicate with mailer API
-	 * @param string $ns
-	 * @param string $path Path for the API to call
-	 * @param array<mixed> $payload Data that we will send with request
-	 * @return Result<mixed>
+	 * Send an authenticated API request and preserve both transport and service errors as results.
+	 *
+	 * @param string $ns Service namespace that selects the API subdomain.
+	 * @param string $path Endpoint path relative to the configured application ID.
+	 * @param array<mixed> $payload POST data for the endpoint; omit it when no input is required.
+	 * @return Result<mixed> Service payload on success or the original transport or service failure.
 	 */
 	protected function sendRequest(string $ns, string $path, array $payload = []): Result {
 		$url = "{$this->proto}://{$ns}.{$this->domain}/{$this->app_id}/{$path}";
@@ -186,7 +187,7 @@ final class Muvon {
 			/** @var Result<mixed> */
 			return $Res;
 		}
-		[$err, $res] = $Res->unwrap();
+		[$err, $res] = $Res->res;
 		if ($err) {
 			return new Result($err, $res);
 		}

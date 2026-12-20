@@ -57,16 +57,24 @@ final readonly class Result {
 	}
 
 	/**
-	 * Unwrap or throw exception if error
-	 * @return T
+	 * Return the success value or throw a refusal that retains the original result.
+	 *
+	 * @return T The success payload.
+	 * @throws ResultError If the result has a truthy error key.
 	 */
 	public function unwrap(): mixed {
 		if ($this->err) {
 			$message = $this->err;
-			if ($this->res) {
-				$message .= ': ' . json_encode($this->res);
+			// Keep diagnostic text free of user serializers and recursive structures.
+			$context = $this->res;
+			$diagnostic = is_array($context) ? array_all(
+				$context,
+				static fn(mixed $value): bool => $value === null || is_scalar($value),
+			) : is_scalar($context);
+			if ($context && $diagnostic) {
+				$message .= ': ' . json_encode($context);
 			}
-			throw new ResultError($message);
+			throw ResultError::fromResult($message, $this);
 		}
 
 		return $this->res;

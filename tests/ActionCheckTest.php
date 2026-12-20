@@ -1,6 +1,8 @@
 <?php declare(strict_types=1);
 
 use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\PreserveGlobalState;
+use PHPUnit\Framework\Attributes\RunInSeparateProcess;
 use PHPUnit\Framework\TestCase;
 
 final class ActionCheckTest extends TestCase {
@@ -48,6 +50,209 @@ final class ActionCheckTest extends TestCase {
 throw new RuntimeException('Action code must not be executed');
 PHP);
 		$this->assertSame([0, "Actions checked: 1, errors: 0, warnings: 0\n"], $this->check($init));
+	}
+
+	/**
+	 * Verify route inventory and diagnostics without bootstrapping the application in any installation layout.
+	 *
+	 * @param string $init Project-relative initializer path used to place the sibling routes executable.
+	 * @param string $package Project-relative framework package path; empty for the framework checkout.
+	 * @param string $actions Project-relative source directory whose paths should appear in the inventory.
+	 */
+	#[DataProvider('layouts')]
+	public function testInventoryShowsEveryDeclarationWithoutInitializing(string $init, string $package, string $actions): void {
+		$this->install($init, $package);
+		$routes = dirname($init) . '/routes';
+		copy(dirname(__DIR__) . '/bin/routes', $this->project . '/' . $routes);
+		chmod($this->project . '/' . $routes, 0755);
+		mkdir($this->project . '/' . $actions, 0700, true);
+		mkdir($this->project . '/env/etc', 0700, true);
+		file_put_contents($this->project . '/env/etc/config.php', "<?php throw new RuntimeException('Do not configure');");
+		$this->assertSame([0, ''], $this->runCommand(['./' . $routes]));
+		file_put_contents($this->project . '/' . $actions . '/z.php', <<<'PHP'
+<?php
+/**
+ * @route item/(?<id>\d+): other
+ * @zone api
+ * @method get, post
+ * @var int $other=0
+ */
+throw new RuntimeException('Do not run action');
+PHP);
+		file_put_contents($this->project . '/' . $actions . '/a.php', <<<'PHP'
+<?php
+/**
+ * @route item/(?<id>\d+)
+ * @route item/(?<id>\d+)
+ * @route items
+ * @var string $format="json"
+ * @param int $id
+ */
+throw new RuntimeException('Do not run action');
+PHP);
+
+		[$status, $output] = $this->runCommand(['./' . $routes]);
+		$this->assertSame(1, $status);
+		$this->assertSame(
+			"$actions/a.php:3  ANY  zone=<default>  item/(?<id>\\d+)\n"
+			. "  captures: 1; bindings: id\n  import: string \$format = 'json'\n  import: int \$id\n"
+			. "$actions/a.php:4  ANY  zone=<default>  item/(?<id>\\d+)\n"
+			. "  captures: 1; bindings: id\n  import: string \$format = 'json'\n  import: int \$id\n"
+			. "$actions/a.php:5  ANY  zone=<default>  items\n"
+			. "  captures: 0; bindings: (none)\n  import: string \$format = 'json'\n  import: int \$id\n"
+			. "$actions/z.php:3  GET,POST  zone=api  item/(?<id>\\d+)\n"
+			. "  captures: 1; bindings: other\n  import: int \$other = 0\n"
+			. "error: $actions/z.php:3: Duplicate route 'item/(?<id>\\d+)'; first defined at $actions/a.php:3.\n",
+			$output
+		);
+		$this->assertSame([$status, $output], $this->runCommand(['./' . $routes]));
+	}
+
+	public function testOfflineCommandsWarnThatNamedRoutesCannotBePublishedToMcp(): void {
+		$this->install('bin/init', 'vendor/muvon/kisscore');
+		copy(dirname(__DIR__) . '/bin/routes', $this->project . '/bin/routes');
+		mkdir($this->project . '/app/actions', 0700, true);
+		file_put_contents($this->project . '/app/actions/tool.php', <<<'PHP'
+<?php
+/**
+ * @mcp
+ * @zone elsewhere
+ * @route tool/(?<id>\d+)
+ * @route tool-mixed/([a-z]+)/(?P<number>\d+): slug, id
+ * @route tool-compatible/(\d+): id
+ * @var int $id
+ * @var string $slug
+ */
+PHP);
+		file_put_contents($this->project . '/app/actions/http.php', <<<'PHP'
+<?php
+/**
+ * @route http/(?<id>\d+)
+ * @var int $id
+ */
+return '/**
+ * @mcp
+ */';
+PHP);
+		[$status, $check_output] = $this->check('bin/init');
+		$this->assertSame(0, $status);
+		[$status, $route_output] = $this->runCommand([PHP_BINARY, 'bin/routes']);
+		$this->assertSame(0, $status);
+		foreach ([$check_output, $route_output] as $output) {
+			$this->assertSame(2, substr_count($output, 'incompatible with MCP'));
+			$this->assertStringContainsString('warning: app/actions/tool.php:5:', $output);
+			$this->assertStringContainsString('warning: app/actions/tool.php:6:', $output);
+		}
+		$this->assertStringContainsString('Actions checked: 2, errors: 0, warnings: 2', $check_output);
+		$this->assertStringContainsString('captures: 1; bindings: id', $route_output);
+	}
+
+	#[RunInSeparateProcess]
+	#[PreserveGlobalState(false)]
+	public function testCompiledHttpRoutesMatchNamedAndExplicitCaptures(): void {
+		mkdir($this->project . '/app/actions', 0700, true);
+		file_put_contents($this->project . '/app/actions/items.php', <<<'PHP'
+<?php
+/**
+ * @route named/(?<zeta>\d+)/(?P<alpha>[a-z]+)
+ * @route optional/(?<id>\d+)-?(?<label>[a-z]+)?
+ * @route alias/(?<id>\d+): other
+ * @route mixed/(?<id>\d+)/([a-z]+)
+ * @route mixed-last/(\d+)/(?<label>[a-z]+)
+ * @route item/static/(\d+): id
+ * @route item/(?<fallback_value>.+)
+ * @route old/static/(\d+): id
+ * @route old/(?<fallback_value>.+): explicit_value
+ * @route python/static/(\d+): id
+ * @route python/(?P<fallback_value>.+)
+ * @route quoted/static/(\d+): id
+ * @route quoted/(?'fallback_value'.+)
+ * @route ordinary/static/(\d+): id
+ * @route ordinary/(.+): fallback_value
+ * @route explicit-first/static/(\d+): id
+ * @route explicit-first/(?<fallback_value>.+): fallback_value
+ * @route explicit-first/(?<fallback_value>.+)
+ * @route inferred-first/static/(\d+): id
+ * @route inferred-first/(?<fallback_value>.+)
+ * @route inferred-first/(?<fallback_value>.+): fallback_value
+ * @route different/static/(\d+): id
+ * @route different/(?<fallback_value>.+): other
+ * @route different/(?<fallback_value>.+)
+ * @route cross-explicit/(?<id>\d+): id
+ * @route cross-inferred/(?<id>\d+)
+ * @route invalid/(
+ * @var string $alpha
+ * @var int $zeta
+ */
+throw new RuntimeException('Do not run action');
+PHP);
+		$other = $this->project . '/app/actions/other.php';
+		$cross_routes = <<<'PHP'
+<?php
+/**
+ * @route cross-explicit/(?<id>\d+)
+ * @route cross-inferred/(?<id>\d+): id
+ */
+PHP;
+		file_put_contents($other, $cross_routes);
+		file_put_contents($this->project . '/app/actions/tool.php', <<<'PHP'
+<?php
+/**
+ * @route tool/(?<id>\d+)
+ * @zone api
+ * @mcp
+ */
+PHP);
+		$config = [
+			'common.uri_map_file' => $this->project . '/uri.php',
+			'common.zones' => ['www', 'api'],
+			'mcp.enabled' => true,
+			'mcp.zone' => 'api',
+		];
+		file_put_contents($this->project . '/config.php', '<?php return ' . var_export($config, true) . ';');
+		putenv('CONFIG_DIR=' . $this->project);
+		putenv('APP_DIR=' . $this->project . '/app');
+
+		$generate = new ReflectionMethod(Env::class, 'generateURIMap');
+		$this->assertSame([], $generate->invoke(null)['tool/(?<id>\d+)']['params']);
+		$map = Env::load($this->project . '/uri.php');
+		$this->assertSame(['www', '', 'items'], $map['invalid/(']);
+		$this->assertSame(['www', '', 'items', 'explicit_value'], $map['old/(?<fallback_value>.+)']);
+		unset($map['invalid/(']);
+		file_put_contents($this->project . '/uri.php', '<?php return ' . var_export($map, true) . ';');
+		$this->assertSame(['zeta' => '42', 'alpha' => 'abc'], Router::match('/named/42/abc')['params'] ?? null);
+		$this->assertSame(['id' => '42'], Router::match('/optional/42')['params'] ?? null);
+		$this->assertSame(['id' => '42', 'label' => 'abc'], Router::match('/optional/42-abc')['params'] ?? null);
+		$this->assertSame(['other' => '42'], Router::match('/alias/42')['params'] ?? null);
+		$this->assertSame([], Router::match('/mixed/42/abc')['params'] ?? null);
+		$this->assertSame([], Router::match('/mixed-last/42/abc')['params'] ?? null);
+
+		foreach (['item', 'python', 'quoted', 'ordinary'] as $prefix) {
+			$this->assertSame(['id' => '42'], Router::match("/$prefix/static/42")['params'] ?? null);
+			$this->assertSame(['fallback_value' => 'other'], Router::match("/$prefix/other")['params'] ?? null);
+		}
+		$this->assertSame(['explicit_value' => 'static/42'], Router::match('/old/static/42')['params'] ?? null);
+		foreach (['explicit-first', 'inferred-first'] as $prefix) {
+			$this->assertSame(['www', '', 'items', 'fallback_value'], $map["$prefix/(?<fallback_value>.+)"]);
+			$this->assertSame(['fallback_value' => 'static/42'], Router::match("/$prefix/static/42")['params'] ?? null);
+		}
+		$this->assertSame(['id' => '42'], Router::match('/different/static/42')['params'] ?? null);
+
+		$action_files = Env::getPHPFiles($this->project . '/app/actions');
+		$other_index = array_search($other, $action_files, true);
+		$items_index = array_search($this->project . '/app/actions/items.php', $action_files, true);
+		$other_is_last = $other_index > $items_index;
+		$last_action = $other_is_last ? 'other' : 'items';
+		$last_explicit = $other_is_last ? 'cross-inferred' : 'cross-explicit';
+		$last_inferred = $other_is_last ? 'cross-explicit' : 'cross-inferred';
+		$this->assertSame(['www', '', $last_action, 'id'], $map[$last_explicit . '/(?<id>\d+)']);
+		$this->assertSame($last_action, $map[$last_inferred . '/(?<id>\d+)'][2]);
+		$this->assertArrayHasKey('specificity_length', $map[$last_inferred . '/(?<id>\d+)']);
+
+		file_put_contents($this->project . '/app/actions/invalid.php', '<?php' . "\n/**\n * @route invalid/(?<id>\\d+)(\n */");
+		$this->expectException(RuntimeException::class);
+		$this->expectExceptionMessage("Invalid route regex 'invalid/(?<id>\\d+)('");
+		$generate->invoke(null);
 	}
 
 	public static function sameActionBindings(): iterable {
@@ -210,12 +415,27 @@ PHP);
 		}
 	}
 
-	/** @return array{int,string} */
+	/**
+	 * Invoke the initializer’s check mode without requiring an executable fixture.
+	 *
+	 * @param string $init Project-relative path to the initializer in the layout under test.
+	 * @return array{int,string} Exit status and combined CLI output.
+	 */
 	private function check(string $init): array {
+		return $this->runCommand(['bash', $init, '--check']);
+	}
+
+	/**
+	 * Run a fixture command and verify it leaves the project tree and initialization sentinel unchanged.
+	 *
+	 * @param list<string> $command Executable and arguments to run directly from the fixture project root.
+	 * @return array{int,string} Exit status and combined stdout and stderr.
+	 */
+	private function runCommand(array $command): array {
 		$before = $this->projectTree();
 		$sentinel = file_exists('/.inited');
 		$process = proc_open(
-			['bash', $init, '--check'],
+			$command,
 			[1 => ['pipe', 'w'], 2 => ['redirect', 1]],
 			$pipes,
 			$this->project

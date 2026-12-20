@@ -91,10 +91,12 @@ abstract class Model implements ArrayAccess, JsonSerializable {
 	}
 
 	/**
-	 * Helper to save new task to simply chain call
-	 * @param array<string,mixed> $data
-	 * @return Result<static>
+	 * Persist a fresh model without requiring the caller to instantiate it first.
+	 *
+	 * @param array<string,mixed> $data Initial field values keyed by model field name.
+	 * @return Result<static> Saved model on success or a validation failure.
 	 */
+	#[\NoDiscard]
 	public static function create(array $data): Result {
 		return static::new()->save($data);
 	}
@@ -131,11 +133,13 @@ abstract class Model implements ArrayAccess, JsonSerializable {
 		return $this;
 	}
 
-  /**
-	 * Store data into the model
-   * @param array<string,mixed> $data
-   * @return Result<static>
-   */
+	/**
+	 * Validate supplied fields and insert or update according to whether the model already exists.
+	 *
+	 * @param array<string,mixed> $data Fields to merge into this model; unknown fields are ignored.
+	 * @return Result<static> This model on success or a missing-data or validation failure.
+	 */
+	#[\NoDiscard]
 	public function save(array $data): Result {
 		$data = array_intersect_key($this->appendDates($data), array_flip(static::fields()));
 		$this->data = array_merge($this->data, $data);
@@ -313,12 +317,13 @@ abstract class Model implements ArrayAccess, JsonSerializable {
 		return $Obj;
 	}
 
-  /**
-   * That method performs direct query to database for update purspose without any caching mechanisms
-   *
-   * @param int|string $id
-   * @return static
-   */
+	/**
+	 * Read a row directly from the database and lock it for the caller’s transaction.
+	 *
+	 * @param int|string $id Primary key of the row to lock, using the model’s ID format.
+	 * @return static Existing locked model, or a fresh nonexisting model if no row matches.
+	 * @throws Error If called outside a transaction.
+	 */
 	public static function getForUpdate(int|string $id): static {
 		if (!DB::inTransaction()) {
 			throw new Error('You must be in transaction to use getForUpdate');
@@ -331,8 +336,8 @@ abstract class Model implements ArrayAccess, JsonSerializable {
 			[static::$id_field => $id]
 		);
 
-		if (!$rows || !isset($rows[0])) {
-			throw new Error('Cant find row with requested id in database for update');
+		if (!isset($rows[0])) {
+			return self::new();
 		}
 
 		$Obj = (new static)->loadByData($rows[0]);

@@ -426,14 +426,16 @@ final class Env {
 		foreach (static::getPHPFiles(getenv('APP_DIR') . '/actions') as $file) {
 			[$zone, $method, $publication, $routes] = self::routeAnnotations($file, $zones[0], $mcp_zone);
 			$action = static::getActionByFile($file);
-			foreach ($routes as [$pattern, $params]) {
+			foreach ($routes as $route) {
+				[$pattern, $params] = $route;
 				if (isset($marked[$pattern]) || ($publication !== null && isset($map[$pattern]))) {
 					throw new RuntimeException("$file: duplicate MCP route $pattern");
 				}
 				if ($publication !== null) {
 					$marked[$pattern] = compact('file', 'action', 'method', 'params') + $publication;
 				}
-				$map[$pattern] = [$zone, $method, $action, ...$params];
+				// Copy optional ranking metadata without adding to the legacy binding list.
+				$map[$pattern] = [$zone, $method, $action, ...$params] + array_slice($route, 3);
 			}
 		}
 		/** @var string $uri_map_file */
@@ -442,24 +444,85 @@ final class Env {
 		return $marked;
 	}
 
-	/** @return array{string,string,Publication|null,list<array{string,list<string>,int}>} */
+	/**
+	 * Read an action’s routing metadata and infer omitted bindings from fully named non-published routes.
+	 *
+	 * @param string $file Action source path to read and identify in diagnostics.
+	 * @param string $default Zone to use when the action does not declare one.
+	 * @param string|null $mcp_zone Only this zone is checked for MCP publication; null disables publication checks.
+	 * @return array{string,string,Publication|null,list<array{string,list<string>,int,specificity_length?:int}>}
+	 *     Zone, methods, publication and routes (pattern, bindings, source offset, optional inferred-route length).
+	 * @throws RuntimeException On unreadable source, an invalid published route count, or failed capture inspection.
+	 * @throws InvalidArgumentException If MCP publication annotations are malformed or duplicated.
+	 */
 	private static function routeAnnotations(string $file, string $default, ?string $mcp_zone): array {
 		$content = file_get_contents($file);
 		if ($content === false) {
 			throw new RuntimeException("Failed to read file: $file");
 		}
-		preg_match('/^\s*\*\s*@zone\s+(\w+)/im', $content, $match);
-		$zone = $match[1] ?? $default;
+		$zone = static::parseZoneAnnotation($content) ?? $default;
 		$method = static::parseMethodAnnotation($content);
 		$publication = $zone === $mcp_zone ? McpCatalog::publication($content, $file) : null;
 		$routes = static::parseRoutes($content);
-		if ($publication !== null && sizeof($routes) !== 1) {
-			throw new RuntimeException("$file: @mcp requires exactly one @route");
+		if ($publication !== null) {
+			if (sizeof($routes) !== 1) {
+				throw new RuntimeException("$file: @mcp requires exactly one @route");
+			}
+			return [$zone, $method, $publication, $routes];
+		}
+
+		// Match explicit bindings only within this action, independently of declaration order.
+		$declared = [];
+		foreach ($routes as [$pattern, $names]) {
+			$declared[$pattern][] = $names;
+		}
+
+		// Rank inferred routes like numbered ones, leaving literals, classes and PCRE comments intact.
+		$named_opener = <<<'REGEX'
+~ \\(?:Q.*?(?:\\E|\z)|.) (*SKIP)(*F)
+| \[\^?\]?(?:\\.|\[:[a-z]+:\]|[^\\\]])*\] (*SKIP)(*F)
+| \(\?\#[^)]*\) (*SKIP)(*F)
+| \(\?(?:P?<[a-zA-Z_][a-zA-Z0-9_]*>|'[a-zA-Z_][a-zA-Z0-9_]*')
+~xs
+REGEX;
+		foreach ($routes as $index => [$pattern, $names, $offset]) {
+			// Only probe omitted bindings with a possible named opener, not ordinary routes or lookbehinds.
+			if ($names !== [] || preg_match("~\\(\\?(?:P?<(?![=!])|')~", $pattern) !== 1) {
+				continue;
+			}
+
+			try {
+				[, $inferred] = Router::routeCaptures($pattern);
+			} catch (RuntimeException $e) {
+				throw new RuntimeException("$file: Invalid route regex '$pattern': " . $e->getMessage(), 0, $e);
+			}
+			$routes[$index] = [$pattern, $inferred, $offset];
+			// The current declaration's empty list also covers routes with no inferred names.
+			if (in_array($inferred, $declared[$pattern], true)) {
+				continue;
+			}
+			$routes[$index]['specificity_length'] = strlen(preg_replace($named_opener, '(', $pattern) ?? $pattern);
 		}
 		return [$zone, $method, $publication, $routes];
 	}
 
-	/** @return list<array{string,list<string>,int}> Pattern, names and annotation byte offset. */
+	/**
+	 * Read a zone override without applying the project’s default zone.
+	 *
+	 * @param string $content Action source to scan for a zone annotation.
+	 * @return string|null Declared zone, or null when no zone is specified.
+	 */
+	public static function parseZoneAnnotation(string $content): ?string {
+		preg_match('/^\s*\*\s*@zone\s+(\w+)/im', $content, $match);
+		return $match[1] ?? null;
+	}
+
+	/**
+	 * Read the declared routes without resolving capture names.
+	 *
+	 * @param string $content Action source to scan for route annotations.
+	 * @return list<array{string,list<string>,int}> Pattern, explicit binding names and annotation byte offset.
+	 */
 	public static function parseRoutes(string $content): array {
 		preg_match_all(
 			'/^\s*\*\s*\K@route\s+([^:]+?)(:(.+))?$/ium',
@@ -476,14 +539,12 @@ final class Env {
 	}
 
 	/**
-	 * Parse an optional `@method` annotation into a normalised, comma-joined
-	 * uppercase list (e.g. "GET,POST"). Returns '' when absent — '' means the
-	 * route accepts any HTTP method (enforcement is opt-in per action).
+	 * Read the HTTP method restriction shared by map generation and route inventory.
 	 *
-	 * @param string $content
-	 * @return string
+	 * @param string $content Action source to scan for a method annotation.
+	 * @return string Uppercase, comma-separated methods; an empty string means unrestricted.
 	 */
-	protected static function parseMethodAnnotation(string $content): string {
+	public static function parseMethodAnnotation(string $content): string {
 		if (!preg_match('/^\s*\*\s*@method\s+([A-Za-z][A-Za-z,\s]*?)\s*$/im', $content, $m)) {
 			return '';
 		}

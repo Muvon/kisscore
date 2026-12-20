@@ -136,10 +136,14 @@ final class McpTools {
 			}
 			return self::result(is_string($value) ? $value : json_encode($value, JSON_THROW_ON_ERROR), $failed);
 		} catch (ResultError $Refusal) {
-			// Actions refuse with unwrap()/require_permission(): that is the tool's answer, not a server
-			// fault. Over HTTP the app's exception handler turns it into an error response; here the
-			// client gets the same code and context as the tool result.
-			return self::result($Refusal->getMessage(), true);
+			$message = $Refusal->getMessage();
+			$Result = $Refusal->getResult();
+			// Encode only context that unwrap() left out of its diagnostic message.
+			if ($Result !== null && $Result->res && $message === $Result->err) {
+				$message .= ': ' . json_encode($Result->res);
+			}
+
+			return self::result($message, true);
 		} finally {
 			Coro::clear('mcp_identity');
 		}

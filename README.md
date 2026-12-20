@@ -3,7 +3,7 @@
 > Swoole-based PHP framework for rapid API development — async, high-performance, zero bloat.
 
 [![CI](https://github.com/Muvon/kisscore/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/Muvon/kisscore/actions/workflows/ci.yml)
-[![PHP](https://img.shields.io/badge/PHP-8.4%2B-8892BF)](https://www.php.net/)
+[![PHP](https://img.shields.io/badge/PHP-8.5%2B-8892BF)](https://www.php.net/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
 **Contents:** [Why](#why-kisscore) · [Quick Start](#quick-start) · [Requirements](#requirements) · [Structure](#project-structure) · [Core Concepts](#core-concepts) · [Coroutine Safety](#coroutine-safety) · [API Reference](#api-reference) · [CLI Tools](#cli-tools) · [Swoole](#swoole-integration) · [Clients](#api-clients) · [Docs](#documentation) · [Docker](#docker) · [Contributing](#contributing)
@@ -92,27 +92,42 @@ env/
 
 ### Actions (Request Handlers)
 
-Each action is a PHP file in `app/actions/` with route annotations:
+Each action is a PHP file in `app/actions/`. For [task CRUD](doc/model.md#task-crud), this read action assumes your authentication code stores a verified integer actor ID in the session. The service returns an allowlisted view, not a row.
 
 ```php
 <?php declare(strict_types=1);
-/**
- * @route user/(\d+): user_id
- * @var int $user_id
- * @zone api
+
+/*
+ * @route task/([1-9][0-9]{0,18}): task_id
+ * @method GET
  */
 
-$user = User::get($user_id);
-if (!$user->exists()) {
-    Response::current()->status(404);
-    return err('e_not_found', ['user_id' => $user_id]);
+/**
+ * @var string $task_id
+ */
+
+use App\Task\TaskService;
+
+$actor_id = Session::get('actor_id');
+if (!is_int($actor_id) || $actor_id < 1) {
+    return err('e_auth_required:401');
 }
 
-return ok($user->getData());
+$id = filter_var($task_id, FILTER_VALIDATE_INT);
+if (!is_int($id)) {
+    return err('e_invalid_task_id:400');
+}
+
+$result = TaskService::get($actor_id, $id);
+if ($result->err === 'e_task_not_found') {
+    Response::current()->status(404);
+}
+
+return $result;
 ```
 
 **Return value determines response type:**
-- `Result` — unwrapped to `[err, data]` JSON
+- `Result` — encoded as `[err, data]` (JSON or MessagePack)
 - `array`/`object` — encoded directly (JSON or MessagePack based on `Accept` header)
 - `string` — plain text
 
@@ -138,27 +153,9 @@ See [doc/routing.md](doc/routing.md) for the full routing reference.
 
 ### Result Type (Error Handling)
 
-Rust-inspired Result type — no exceptions for expected errors:
+Return `ok($data)` for success and `err('e_not_found', $context)` for an expected failure. Use `err('e_not_found:404')` at the HTTP boundary for status 404 and body `["e_not_found",null]`.
 
-```php
-// Creating results
-$ok = ok($data);
-$fail = err('e_not_found', ['id' => 123]);
-
-// Consuming results
-$value = $result->unwrap();           // throws ResultError if error
-$value = $result->unwrapOr($default); // returns default if error
-
-// In actions — return directly as JSON response
-return ok(['users' => $users]);       // [null, {"users": [...]}]
-return err('e_invalid_input');        // ["e_invalid_input", null]
-return err('e_not_found:404');        // HTTP 404, ["e_not_found", null]
-
-// Checking
-if ($result->err) {
-    return $result; // propagate error
-}
-```
+Return a downstream Result directly when no adaptation is needed. Otherwise, propagate a truthy `$result->err` before using `$result->res`. Reserve `unwrap()` for invariants and `unwrapOr()` for an intentional fallback. Consume `#[\NoDiscard]` Results; use `(void)` only to discard deliberately. See the [transaction migration](doc/authoring.md#transactions-cache-and-effects).
 
 ### Configuration
 
@@ -276,6 +273,7 @@ transformers. ID strategies via `NumericIdTrait` / `StringIdTrait`.
 ```bash
 bin/init                   # Compile config + generate route/param/trigger maps
 bin/init --check           # Check action contracts without initializing the app
+vendor/bin/routes          # Inspect HTTP declarations directly under PHP; no app startup
 bin/php-exec "code"        # Execute PHP in app context
 bin/php-exec script.php    # Execute PHP file in app context
 bin/php-exec-one script    # Same but with file locking (single instance)

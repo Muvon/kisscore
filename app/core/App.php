@@ -174,7 +174,9 @@ final class App {
 	}
 
 	/**
-	 * Execute the routed action without choosing a transport encoding
+	 * Run the routed action in the current request without choosing a response encoding.
+	 *
+	 * @return mixed The action’s return value, or a method-refusal payload if it cannot run.
 	 */
 	public static function executeAction(): mixed {
 		if (!isset(static::$action_map)) {
@@ -208,9 +210,27 @@ final class App {
 		return $response;
 	}
 
-	/** Encode the shared action outcome for ordinary HTTP clients. */
+	/**
+	 * Encode the current HTTP action outcome, treating returned and unwrapped failures alike.
+	 *
+	 * @return string Plain text, JSON or MessagePack response body, as appropriate for the outcome and request.
+	 * @throws ResultError If the action refuses by throwing without an attached Result.
+	 * @throws Error If the response encoder fails.
+	 */
 	public static function process(): string {
-		$response = static::executeAction();
+		try {
+			$response = static::executeAction();
+		} catch (ResultError $Error) {
+			$response = $Error->getResult();
+			if ($response === null) {
+				throw $Error;
+			}
+			$Response = Response::current();
+			if ($response->err && $Response->getStatus() < 400) {
+				$Response->status(400);
+			}
+		}
+
 		$Response = Response::current();
 		if (is_string($response)) {
 			static::defaultContentType($Response, 'text/plain;charset=utf-8');
@@ -244,6 +264,25 @@ final class App {
 		static::defaultContentType($Response, 'text/plain;charset=utf-8');
 		/** @var int|float|bool|resource|null $response */
 		return (string)$response;
+	}
+
+	/**
+	 * Convert an uncaught HTTP failure to JSON without exposing unexpected exception details in production.
+	 *
+	 * @param Throwable $Error A refusal yields 400 with its message; other failures yield 500 with a generic key.
+	 * @return string JSON containing the public error key or message and debug details (null outside debug mode).
+	 */
+	public static function processHttpException(Throwable $Error): string {
+		$refused = $Error instanceof ResultError;
+		Response::current()
+			->status($refused ? 400 : 500)
+			->header('Content-type', 'application/json; charset=utf-8');
+
+		$payload = [
+			$refused ? $Error->getMessage() : 'e_error',
+			static::$debug ? $Error->getMessage() . PHP_EOL . $Error->getTraceAsString() : null,
+		];
+		return (string)json_encode($payload, JSON_INVALID_UTF8_SUBSTITUTE);
 	}
 
 	/**

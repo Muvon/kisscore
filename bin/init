@@ -18,9 +18,9 @@ if [[ ${1:-} == --check ]]; then
   fi
 
   # Load only the checker and shared parsers, not the project's autoload files or PHP config.
-  exec php -n -r '
+  exec php -r '
     [, $project, $core] = $argv;
-    foreach (["Env", "Router", "ParamAnnotation", "ActionCheck"] as $class) {
+    foreach (["Env", "Router", "ParamAnnotation", "McpCatalog", "ActionCheck"] as $class) {
       require $core . "/" . $class . ".php";
     }
     exit(ActionCheck::run($project));

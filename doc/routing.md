@@ -4,25 +4,48 @@ kisscore uses annotation-based routing. Routes are defined in action files and c
 
 ## Route Annotations
 
-Actions are PHP files in `app/actions/` with route annotations in PHPDoc comments:
+Put star-prefixed route and method annotations in an ordinary `/* ... */` comment and typed imports in a separate PHPDoc block; PHPStan interprets a PHPDoc `@method` as a magic method.
+
+Save this [task CRUD](model.md#task-crud) read adapter as `app/actions/task.php`. Its named HTTP capture is an alternative to the explicit suffix shown in the README, not a second action. It assumes the app's authentication code stores a verified integer `actor_id` in the session. The service checks ownership and projects the response.
 
 ```php
 <?php declare(strict_types=1);
-/**
- * @route user/profile/(\d+): user_id
- * @var int $user_id
- * @zone www
+
+/*
+ * @route task/(?<task_id>[1-9][0-9]{0,18})
+ * @method GET
  */
 
-$user = User::get($user_id);
-return ['user' => $user->getData()];
+/**
+ * @var string $task_id
+ */
+
+use App\Task\TaskService;
+
+$actor_id = Session::get('actor_id');
+if (!is_int($actor_id) || $actor_id < 1) {
+    return err('e_auth_required:401');
+}
+
+$id = filter_var($task_id, FILTER_VALIDATE_INT);
+if (!is_int($id)) {
+    return err('e_invalid_task_id:400');
+}
+
+$result = TaskService::get($actor_id, $id);
+if ($result->err === 'e_task_not_found') {
+    Response::current()->status(404);
+}
+
+return $result;
 ```
 
 ### Annotation Reference
 
 | Annotation | Purpose | Example |
 |-----------|---------|---------|
-| `@route pattern: params` | URL pattern with regex groups mapped to named params | `@route api/users/(\d+): id` |
+| `@route pattern[: params]` | URL pattern with regex groups mapped to named params | `@route api/users/(\d+): id` |
+| `@method VERB` | Allowed HTTP methods; omitted allows any | `@method GET` |
 | `@zone name` | Subdomain zone (defaults to first zone in config) | `@zone api` |
 | `@var type $name` | Parameter type hint (auto-typified) | `@var int $user_id` |
 | `@param [type] $name=literal description` | Same as `@var`; with a default the type can be inferred | `@param $format="json" Response format` |
@@ -59,6 +82,70 @@ Defaults are literals, not PHP expressions: integer, float, quoted string, `true
 // Complex regex
 @route task/([a-z0-9\-]+): slug
 // matches: /task/my-first-task -> $slug = "my-first-task"
+```
+
+For HTTP routes, you may omit the `: params` suffix when every capturing group has a
+PCRE name:
+
+```php
+/**
+ * @route blog/(?<slug>[^/]+)/(?<post_id>\d+)
+ * @var int $post_id
+ * @var string $slug
+ */
+```
+
+Bindings follow capture position, not import order. An explicit suffix still
+takes precedence, including when it renames a PCRE group. If the pattern mixes
+named and unnamed captures, give the complete list explicitly; there is no
+partial inference. Keep typed `@var` declarations for automatic locals; naming the
+group does not declare its type or default.
+
+Multiple HTTP `@route` lines in one action are aliases only when they share the
+same imports, method, policy and response. An identical declaration in the same
+file is allowed; conflicting ordered bindings or the same pattern in different
+files are errors. A published [MCP action](mcp.md) must have exactly one route and
+use the supported whole-segment captures with explicit ordered names; HTTP
+inference does not extend the MCP syntax.
+
+Named PCRE captures are HTTP-only, even with an explicit binding suffix.
+`bin/init --check` and `bin/routes` warn when an action marked `@mcp` uses
+them. The warning does not depend on the configured zone and does not verify
+whether the action is published as an MCP tool.
+
+## Inspect Declared Routes
+
+Run `bin/routes` in a checkout (or `vendor/bin/routes` in a Composer project).
+It lists HTTP route declarations in source-file order, including aliases,
+repeated declarations, and conflicts, with source lines, methods, zones,
+patterns, capture counts, binding names, and typed imports and defaults.
+`ANY` means no method was specified; `<default>` means the first configured
+zone, which this command does not read. The inventory is not a view of the
+generated route map or MCP catalog.
+
+The command uses the same source checks as `bin/init --check` and exits nonzero
+on errors, while still listing conflicting routes. It does not load project
+autoload, app configuration, or action PHP, and does not write generated files.
+It runs under the host CLI `php` found on `PATH`, using that interpreter's
+`php.ini` and scanned `.ini` files (`php --ini` shows which ones), not the
+app's PHP settings. To select a different interpreter or configuration,
+invoke it explicitly, for example `php -c /path/to/php.ini vendor/bin/routes`:
+
+```console
+$ vendor/bin/routes
+app/actions/blog.php:3  ANY  zone=<default>  blog/(?<slug>[^/]+)/(?<post_id>\d+)
+  captures: 2; bindings: slug, post_id
+  import: int $post_id
+  import: string $slug
+```
+
+Use `bin/php-exec` (or `vendor/bin/php-exec`) when code needs an initialized
+kisscore app. It waits for generated config, starts the app, then runs your PHP
+code or file. For example, in an initialized project with zones `www` and `api`:
+
+```console
+$ vendor/bin/php-exec 'echo implode(", ", config("common.zones")), PHP_EOL'
+www, api
 ```
 
 ## Zones
@@ -145,7 +232,7 @@ The return value of an action file determines the response:
 | Return | Response |
 |--------|----------|
 | `array` or `object` | JSON (or MessagePack based on Accept header) |
-| `Result` instance | Unwrapped to `[err, data]` JSON |
+| `Result` instance | `[err, data]` tuple (JSON or MessagePack) |
 | `string` | Plain text |
 
 ## File Organization
@@ -163,15 +250,25 @@ app/actions/
 
 The action name is derived from the file path relative to `app/actions/` (minus `.php`).
 
+The route annotation parser treats the first colon as the binding separator,
+not as part of the regex. Patterns containing a colon, including `(?:...)`,
+cannot be written directly in `@route`; omitting the binding suffix does not
+change that.
+
 ## Route Priority
 
-Routes are sorted by specificity:
-1. Routes with fewer regex groups are matched first
-2. Longer patterns take priority over shorter ones
-3. Exact matches beat wildcard patterns
+Routes with fewer opening parentheses are tried first. Among routes with the
+same count, longer patterns take priority. Only routes whose bindings were
+inferred from named captures exclude the opener names and syntax from their
+length; routes with explicit bindings still use the full pattern length.
+
+For example, `item/static/(\d+): id` wins for `/item/static/42` against
+`item/(?<fallback_value>.+)` with inferred bindings. The same fallback declared
+as `item/(?<fallback_value>.+): fallback_value` retains its legacy priority
+and wins instead.
 
 ## Error Handling
 
 - **No route match**: Falls back to `default.action` from config (typically `home`)
-- **Missing action file**: Throws error (action_map references nonexistent file)
+- **Unexpected exception**: The scaffold logs it and sends HTTP 500; return expected failures as Results instead.
 - **Zone mismatch**: Route is skipped, matching continues

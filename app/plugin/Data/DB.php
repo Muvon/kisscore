@@ -3,6 +3,7 @@
 namespace Plugin\Data;
 
 use App;
+use Exception;
 use Result;
 use Throwable;
 use mysqli;
@@ -49,15 +50,12 @@ final class DB {
 	 */
 	protected static array $try = [];
 	/**
-	 * Open-transaction flag, per coroutine. Keyed [cid].
-	 * @var array<int,bool>
+	 * Active transactions and their first nested failure, keyed by coroutine.
+	 * @var array<int,true|Result<never>|Throwable>
 	 */
-	protected static array $in_transaction = [];
-	/**
-	 * Whether a 2006 reconnect is allowed (disabled mid-transaction). Keyed [cid].
-	 * @var array<int,bool>
-	 */
-	protected static array $allow_reconnect = [];
+	private static array $transactions = [];
+	/** @var array<int,Exception> Shard-0 aborts that block work until the outer transaction exits. */
+	private static array $transaction_aborts = [];
 	/** @var array<int,string>|null */
 	protected static ?array $shards = null;
 
@@ -66,66 +64,167 @@ final class DB {
 		return \Coro::id();
 	}
 
-  // TODO: think about shards logic
-  // Return false in callable to revert transaction
 	/**
+	 * Run a shard-0 transaction in the current coroutine. Nested calls share it without savepoints.
+	 * The first nested failure prevents commit.
+	 *
 	 * @template V
-	 * @param callable():Result<V> $func
-	 * @param null|callable $rollback
-	 * @return Result<V>
-	 * @throws Throwable
+	 * @param callable():Result<V> $func Database work whose result determines whether to commit.
+	 * @param (callable():void)|null $rollback Optional notification after the outer rollback attempt,
+	 *                                           even if rollback fails. Ignored for nested calls.
+	 * @return Result<V> The callback’s result or the first recorded nested failure result.
+	 * @throws Throwable If work or transaction control throws, or cleanup fails without a prior exception.
 	 */
+	#[\NoDiscard]
 	public static function transaction(callable $func, ?callable $rollback = null): Result {
 		$cid = self::cid();
-		// If we are already in THIS coroutine's transaction just call func — it
-		// all folds into the single outer transaction (and rethrows to roll back).
-		if (self::$in_transaction[$cid] ?? false) {
-			/** @var Result<V> */
-			return ok($func()->unwrap());
+		if (isset(self::$transaction_aborts[$cid])) {
+			throw self::$transaction_aborts[$cid];
+		}
+		if (isset(self::$transactions[$cid])) {
+			return self::nestedTransaction($func, $cid);
 		}
 
-		// query() lazily inits shards, but a transaction as the FIRST db op in a
-		// process/coroutine would reach getConnection() with $shards still null and
-		// crash on $shards[$shard_id]. Init here too (idempotent).
-		static::initShards();
-
-		/** @var \mysqli $DB */
+		self::initShards();
 		$DB = self::getConnection(0);
-		$DB->autocommit(false);
-		$DB->begin_transaction();
-		self::$in_transaction[$cid] = true;
-		self::$allow_reconnect[$cid] = false;
+		$started = false;
+		$committed = false;
 		try {
-			/** @var Result<V> $result */
+			if (!$DB->begin_transaction()) {
+				throw new \RuntimeException('Failed to start transaction');
+			}
+			$started = true;
+			self::$transactions[$cid] = true;
+
+			$result = self::resolveTransactionResult($func, $cid);
+			if (!$result->err) {
+				$committed = $DB->commit();
+				if (!$committed) {
+					throw new \RuntimeException('Failed to commit transaction');
+				}
+			}
+		} finally {
+			unset(self::$transactions[$cid], self::$transaction_aborts[$cid]);
+			$cleanup_error = null;
+			if (!$started) {
+				self::discardTransactionConnection($DB, $cid);
+			} elseif (!$committed) {
+				$cleanup_error = self::rollbackTransaction($DB, $cid, $rollback);
+			}
+		}
+
+		// Reached only when no exception is already propagating from the transaction.
+		if ($cleanup_error !== null) {
+			throw $cleanup_error;
+		}
+		return $result;
+	}
+
+	/**
+	 * Resolve the transaction outcome and enforce its return type before commit.
+	 *
+	 * @template V
+	 * @param callable():Result<V> $func Work to run before inspecting the transaction state it may have changed.
+	 * @param int $cid Coroutine ID whose abort and first nested failure take precedence over the outer result.
+	 * @return Result<V> Callback result or the first nested failure result.
+	 * @throws Throwable If the callback, a nested call, or the connection fails.
+	 */
+	private static function resolveTransactionResult(callable $func, int $cid): Result {
+		$result = $func();
+		$failure = self::$transaction_aborts[$cid] ?? self::$transactions[$cid] ?? true;
+		if ($failure instanceof Throwable) {
+			throw $failure;
+		}
+		return $failure instanceof Result ? $failure : $result;
+	}
+
+	/**
+	 * Run nested work in the existing transaction and retain its first failure for the outer call.
+	 *
+	 * @template V
+	 * @param callable():Result<V> $func Work to run inline without opening another transaction or savepoint.
+	 * @param int $cid Coroutine ID identifying the outer transaction that must observe the failure.
+	 * @return Result<V> The nested callback’s original result.
+	 * @throws Throwable Any exception from the nested callback, after recording it if it was the first failure.
+	 */
+	private static function nestedTransaction(callable $func, int $cid): Result {
+		try {
 			$result = $func();
-			// This throws exception if error
-			$result->unwrap();
-			$DB->commit();
+			if ($result->err && (self::$transactions[$cid] ?? null) === true) {
+				// A failed Result carries context, not a V.
+				/** @var Result<never> $failure */
+				$failure = $result;
+				self::$transactions[$cid] = $failure;
+			}
 			return $result;
 		} catch (Throwable $e) {
-			$DB->rollback();
-			if ($rollback) {
-				$rollback();
+			if ((self::$transactions[$cid] ?? null) === true) {
+				self::$transactions[$cid] = $e;
 			}
-
 			throw $e;
-		} finally {
-			$DB->autocommit(true);
-			self::$allow_reconnect[$cid] = true;
-			self::$in_transaction[$cid] = false;
 		}
 	}
 
+	/**
+	 * Attempt rollback and notify the caller, discarding a connection whose rollback fails.
+	 *
+	 * @param mysqli $DB Connection on which the outer transaction was opened.
+	 * @param int $cid Owning coroutine whose failed connection may need to be discarded.
+	 * @param (callable():void)|null $rollback Notification to invoke after the attempt; null skips notification.
+	 * @return Throwable|null First rollback or notification failure, or null if cleanup succeeds.
+	 */
+	private static function rollbackTransaction(mysqli $DB, int $cid, ?callable $rollback): ?Throwable {
+		$failure = null;
+		try {
+			if (!$DB->rollback()) {
+				$failure = new \RuntimeException('Failed to roll back transaction');
+			}
+		} catch (Throwable $e) {
+			$failure = $e;
+		}
+		if ($failure !== null) {
+			self::discardTransactionConnection($DB, $cid);
+		}
+
+		try {
+			if ($rollback !== null) {
+				$rollback();
+			}
+		} catch (Throwable $e) {
+			$failure ??= $e;
+		}
+		return $failure;
+	}
+
+	/**
+	 * Close a transaction connection that cannot be safely reused without unbinding a replacement.
+	 *
+	 * @param mysqli $DB Unsafe connection to close, whether or not it is still bound.
+	 * @param int $cid Coroutine whose shard-0 binding and reconnect counter are cleared if they still match $DB.
+	 */
+	private static function discardTransactionConnection(mysqli $DB, int $cid): void {
+		if ((self::$bound[0][$cid] ?? null) === $DB) {
+			unset(self::$bound[0][$cid], self::$try[0][$cid]);
+		}
+		self::closeQuietly($DB);
+	}
+
   /**
-   * Execute database query, connecting (per coroutine) on first use
+   * Execute SQL on the current coroutine's connection, opening it on first use.
    *
-   * @param string $query
-   * @param array<string,mixed> $params
-   * @param int $shard_id
-	 * @return mixed
+   * @param string $query SQL text with optional named placeholders.
+   * @param array<string,mixed> $params Values to escape and substitute into the SQL.
+   * @param int $shard_id Shard to query; only shard 0 participates in a transaction.
+   * @return mixed Rows, affected-row count, inserted ID, or null, depending on the statement.
+   * @throws Exception On a MySQL error or if an aborted transaction still owns the shard-0 scope.
    */
 	public static function query(string $query, array $params = [], $shard_id = 0): mixed {
 		assert($shard_id >= 0 && $shard_id < 2048);
+
+		$cid = self::cid();
+		if ($shard_id === 0 && isset(self::$transaction_aborts[$cid])) {
+			throw self::$transaction_aborts[$cid];
+		}
 
 		$query = trim($query);
 		$type = strtolower((string)strtok($query, ' '));
@@ -143,15 +242,24 @@ final class DB {
 			// set would wedge the next query on this connection ("commands out of
 			// sync"), which is what corrupts the sequential cron loop.
 			$Result = $DB->query($prepared, MYSQLI_STORE_RESULT);
+			if ($Result === false) {
+				throw new mysqli_sql_exception($DB->error, $DB->errno);
+			}
 		} catch (mysqli_sql_exception $e) {
 			return static::handleQueryException($e, $query, $params, $shard_id);
+		} catch (Exception $e) {
+			// A throwing PHP error handler interrupts warning-mode MySQLi before it can return false.
+			if ($shard_id === 0 && isset(self::$transactions[$cid]) && in_array($DB->errno, [1213, 1205], true)) {
+				self::$transaction_aborts[$cid] ??= $e;
+			}
+			throw $e;
 		}
 		// A successful round-trip proves the connection is live: the 2006 budget
 		// counts CONSECUTIVE failures, so it resets here. Coroutines got this for
 		// free via release(); the non-coroutine slot (-1) lives for the whole
 		// process and would otherwise spend its budget once and never reconnect
 		// again (a long-lived process died permanently on its second gone-away).
-		static::$try[$shard_id][static::cid()] = 1;
+		static::$try[$shard_id][$cid] = 1;
 
 		return static::processResult($Result, $type, $DB);
 	}
@@ -231,29 +339,27 @@ final class DB {
 	}
 
 	/**
-	 * Return a coroutine's connection to the free list (or drop it if unhealthy)
-	 * once the coroutine ends, and clear its per-coroutine state.
+	 * Reset a finished coroutine’s connection before pooling it; drop it if the reset fails.
 	 *
-	 * @param int $shard_id
-	 * @param int $cid
-	 * @return void
+	 * @param int $shard_id Shard whose binding is released and whose idle pool can receive the connection.
+	 * @param int $cid Finished coroutine whose connection, reconnect counter and transaction state are cleared.
 	 */
 	private static function release(int $shard_id, int $cid): void {
 		$DB = static::$bound[$shard_id][$cid] ?? null;
-		unset(
-			static::$bound[$shard_id][$cid],
-			static::$try[$shard_id][$cid],
-			static::$in_transaction[$cid],
-			static::$allow_reconnect[$cid]
-		);
+		unset(static::$bound[$shard_id][$cid], static::$try[$shard_id][$cid]);
+		if ($shard_id === 0) {
+			unset(self::$transactions[$cid], self::$transaction_aborts[$cid]);
+		}
 		if (!($DB instanceof mysqli)) {
 			return;
 		}
 		// Reset to a clean session before pooling: roll back anything dangling and
 		// restore autocommit. A dead/erroring connection is dropped, not pooled.
 		try {
-			$DB->rollback();
-			$DB->autocommit(true);
+			if (!$DB->rollback() || !$DB->autocommit(true)) {
+				static::closeQuietly($DB);
+				return;
+			}
 		} catch (Throwable) {
 			static::closeQuietly($DB);
 			return;
@@ -331,20 +437,27 @@ final class DB {
 	}
 
 	/**
-	 * Reconnect-on-2006 (server gone away). Re-prepares the raw query+params on
-	 * the fresh connection (escaping is connection-specific). Bounded retries.
+	 * Record server-side transaction aborts before they can be caught, or reconnect on error 2006 when allowed.
 	 *
-	 * @param Throwable $e
-	 * @param string $query
-	 * @param array<string,mixed> $params
-	 * @param int $shard_id
-	 * @return mixed
-	 * @throws Throwable
+	 * @param mysqli_sql_exception $e MySQL query failure; its code determines whether to block SQL or reconnect.
+	 * @param string $query Raw SQL to log or prepare again on the replacement connection.
+	 * @param array<string,mixed> $params Original placeholder values to escape on the replacement connection.
+	 * @param int $shard_id Shard whose idle pool and reconnect counter are affected by the retry.
+	 * @return mixed Retried query result, in the same form as DB::query().
+	 * @throws Throwable If reconnecting is not allowed, the retry budget is exhausted, or the retried query fails.
 	 */
-	private static function handleQueryException(Throwable $e, string $query, array $params, int $shard_id): mixed {
+	private static function handleQueryException(
+		mysqli_sql_exception $e,
+		string $query,
+		array $params,
+		int $shard_id
+	): mixed {
 		$cid = static::cid();
-		$can_reconnect = static::$allow_reconnect[$cid] ?? true;
-		if ($e->getCode() !== 2006 || !$can_reconnect) {
+		if ($shard_id === 0 && isset(self::$transactions[$cid]) && in_array($e->getCode(), [1213, 1205], true)) {
+			// Deadlocks end the transaction; timeouts can too, depending on server configuration.
+			self::$transaction_aborts[$cid] ??= $e;
+		}
+		if ($e->getCode() !== 2006 || isset(self::$transactions[$cid])) {
 			// Not a reconnectable failure — and it must NOT spend the 2006 budget:
 			// an unrelated SQL error (dup key, lock timeout, a KILL) would otherwise
 			// burn the reconnect and leave the next real gone-away unrecoverable.
@@ -429,15 +542,19 @@ final class DB {
 	}
 
 	/**
-	 * Close every connection and drop all pooled state.
+	 * Close all connections and clear pool, reconnect and transaction state.
 	 *
 	 * Must be called before forking: a child that inherits a live mysqli socket
 	 * shares it with the parent and corrupts the wire protocol for both. The
-	 * next query in either process opens a fresh connection.
-	 *
-	 * @return void
+	 * next query in either process opens a fresh connection unless an outer
+	 * transaction is still unwinding. Keep its first abort so shard 0 cannot reopen early.
 	 */
 	public static function disconnect(): void {
+		foreach (array_keys(self::$transactions) as $cid) {
+			self::$transaction_aborts[$cid] ??= new \RuntimeException('Disconnected during transaction');
+		}
+		self::$transactions = [];
+
 		foreach ([static::$bound, static::$free] as $registry) {
 			foreach ($registry as $connections) {
 				foreach ($connections as $DB) {
@@ -449,8 +566,6 @@ final class DB {
 		static::$bound = [];
 		static::$free = [];
 		static::$try = [];
-		static::$in_transaction = [];
-		static::$allow_reconnect = [];
 	}
 
 	/**
@@ -473,7 +588,10 @@ final class DB {
 		return '"' . $DB->real_escape_string($str_item) . '"';
 	}
 
+	/**
+	 * Report whether the current coroutine has an open transaction, including one with a recorded nested failure.
+	 */
 	public static function inTransaction(): bool {
-		return static::$in_transaction[static::cid()] ?? false;
+		return isset(self::$transactions[self::cid()]);
 	}
 }

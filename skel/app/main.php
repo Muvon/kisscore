@@ -118,31 +118,18 @@ $Server->on('request', function (Swoole\Http\Request $Request, Swoole\Http\Respo
 		});
 
 		$response = App::process();
-
-		$Resp = Response::current();
-		$Resp->sendHeaders(
-			$Response->header(...),
-			fn($name, $value, $options) =>
-				$Response->cookie($name, $value, ...$options)
-		);
-		$Response->status($Resp->getStatus());
 	} catch (Throwable $T) {
 		App::logException($T);
-		Response::current()
-			->status(400)
-			->header('Content-type', 'application/json; charset=utf-8');
-		Response::current()->sendHeaders(
-			$Response->header(...),
-			fn($name, $value, $options) =>
-				$Response->cookie($name, $value, ...$options)
-		);
-		$Response->status(Response::current()->getStatus());
-		$response = (string)json_encode([
-			$T instanceof ResultError ? $T->getMessage() : 'e_error',
-			App::$debug ? $T->getMessage() . PHP_EOL . $T->getTraceAsString() : null,
-		]);
+		$response = App::processHttpException($T);
 	}
 
+	$Resp = Response::current();
+	$Resp->sendHeaders(
+		$Response->header(...),
+		fn($name, $value, $options) =>
+			$Response->cookie($name, $value, ...$options)
+	);
+	$Response->status($Resp->getStatus());
 	$Response->end($response);
 });
 

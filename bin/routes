@@ -1,0 +1,15 @@
+#!/usr/bin/env php
+<?php declare(strict_types=1);
+
+// Composer runs this file from the package; a checkout or a copied script lives in project bin/.
+$project = is_file(__DIR__ . '/../../../autoload.php') ? dirname(__DIR__, 4) : dirname(__DIR__);
+$core = dirname(__DIR__) . '/app/core';
+if (!is_file($core . '/ActionCheck.php')) {
+	$core = "$project/vendor/muvon/kisscore/app/core";
+}
+
+foreach (['Env', 'Router', 'ParamAnnotation', 'McpCatalog', 'ActionCheck'] as $class) {
+	require "$core/$class.php";
+}
+
+exit(ActionCheck::listRoutes($project));

@@ -57,6 +57,29 @@ final class ResultTest extends TestCase {
 		} catch (ResultError $e) {
 			$this->assertStringContainsString('e_bad', $e->getMessage());
 			$this->assertStringContainsString('"id":7', $e->getMessage());
+			$this->assertSame($Result, $e->getResult());
+		}
+	}
+
+	/** Verify that diagnostic formatting leaves complex context untouched, even with a recursive array. */
+	public function testUnwrapKeepsComplexContextWithoutSerializingIt(): void {
+		$Object = new class implements JsonSerializable {
+			public function jsonSerialize(): never {
+				throw new LogicException('Diagnostic formatting invoked the serializer');
+			}
+		};
+		$recursive = [];
+		$recursive['self'] = &$recursive;
+
+		foreach ([$Object, ['object' => $Object], ['nested' => [$Object]], $recursive] as $context) {
+			$Result = err('e_bad', $context);
+			try {
+				$Result->unwrap();
+				$this->fail('expected ResultError');
+			} catch (ResultError $Error) {
+				$this->assertSame('e_bad', $Error->getMessage());
+				$this->assertSame($Result, $Error->getResult());
+			}
 		}
 	}
 

@@ -42,6 +42,7 @@
 	},
 	"bin": [
 		"bin/init",
+		"bin/routes",
 		"bin/php-exec",
 		"bin/php-exec-one",
 		"bin/codestyle-analyze",

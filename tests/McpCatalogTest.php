@@ -1,9 +1,70 @@
 <?php declare(strict_types=1);
 
 use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\PreserveGlobalState;
+use PHPUnit\Framework\Attributes\RunInSeparateProcess;
 use PHPUnit\Framework\TestCase;
 
 final class McpCatalogTest extends TestCase {
+	/**
+	 * Exercise the MCP refusal catch with real action execution.
+	 *
+	 * @param string $kind Refusal source or object context shape.
+	 * @param mixed $context Original failure context for value cases.
+	 * @param string $expected Public MCP text, including context when applicable.
+	 */
+	#[RunInSeparateProcess]
+	#[PreserveGlobalState(false)]
+	#[DataProvider('refusalCases')]
+	public function testActionRefusalText(string $kind, mixed $context, string $expected): void {
+		$refuse = static function () use ($kind, $context): mixed {
+			if ($kind === 'manual') {
+				throw new ResultError('e_refused: already formatted');
+			}
+			if ($kind === 'object' || $kind === 'nested object') {
+				$Object = new class implements JsonSerializable {
+					private int $calls = 0;
+
+					public function jsonSerialize(): int {
+						return ++$this->calls;
+					}
+				};
+				$context = $kind === 'object' ? $Object : ['context' => [$Object]];
+			}
+
+			return err('e_bad', $context)->unwrap();
+		};
+		Router::init();
+		putenv('CONFIG_DIR=' . __DIR__ . '/fixtures/http');
+		$action_map = new ReflectionProperty(App::class, 'action_map');
+		$action_map->setValue(null, ['users/get' => __DIR__ . '/fixtures/http/mcp-refusal.php']);
+		$execute = new ReflectionMethod(McpTools::class, 'execute');
+		$result = $execute->invoke(
+			new McpTools([], 'api.example.com'),
+			['method' => 'POST'],
+			[],
+			(object)['refuse' => $refuse],
+			'127.0.0.1',
+			'/users/42'
+		);
+
+		self::assertTrue($result->isError);
+		self::assertSame('text', $result->content[0]->type);
+		self::assertSame($expected, $result->content[0]->text);
+	}
+
+	/** @return iterable<string, array{string, mixed, string}> Refusal kind, input context and expected MCP text. */
+	public static function refusalCases(): iterable {
+		yield 'manual refusal' => ['manual', null, 'e_refused: already formatted'];
+		foreach ([null, false, 0, '', '0', []] as $index => $context) {
+			yield 'falsey context ' . $index => ['value', $context, 'e_bad'];
+		}
+		yield 'flat array' => ['value', ['id' => 7, 'extra' => null], 'e_bad: {"id":7,"extra":null}'];
+		yield 'nested scalars' => ['value', [[0]], 'e_bad: [[0]]'];
+		yield 'direct object' => ['object', null, 'e_bad: 1'];
+		yield 'nested object' => ['nested object', null, 'e_bad: {"context":[1]}'];
+	}
+
 	public function testOnlyDocMarkerPublishes(): void {
 		$this->assertNull(McpCatalog::publication("<?php\n/*\n * @mcp readonly\n */", '/show.php'));
 		$this->assertNull(McpCatalog::publication("<?php \$s = '/**\n * @mcp\n */';", '/show.php'));

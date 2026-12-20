@@ -30,26 +30,45 @@ final class McpCatalog {
 		return $zone;
 	}
 
-	/** @return Publication|null */
+	/**
+	 * Read the source opt-in and its hints for actions in the configured publication zone.
+	 *
+	 * @param string $content PHP source to tokenize without executing.
+	 * @param string $file Source path used in publication diagnostics.
+	 * @return Publication|null Publication metadata, or null when no tag exists.
+	 */
 	public static function publication(string $content, string $file): ?array {
 		$publication = null;
+		foreach (self::publicationTags($content) as [$doc, $tags]) {
+			if ($publication !== null || sizeof($tags) !== 1) {
+				throw new InvalidArgumentException("$file: duplicate @mcp tag");
+			}
+			$publication = [
+				'summary' => self::summary($doc),
+				'annotations' => self::parseHints(trim($tags[0]), $file),
+			];
+		}
+		return $publication;
+	}
+
+	/**
+	 * Locate publication tags in PHP doc comments, not in executable code or strings.
+	 *
+	 * @param string $content PHP source to tokenize without loading the action.
+	 * @return Generator<int,array{string,list<string>}> Each tagged doc comment and its raw tag tails.
+	 * @internal
+	 */
+	public static function publicationTags(string $content): Generator {
 		foreach (token_get_all($content) as $token) {
 			if (!is_array($token) || $token[0] !== T_DOC_COMMENT) {
 				continue;
 			}
 			preg_match_all('/^\h*\*\h*@mcp\b([^\r\n]*)/m', $token[1], $tags);
-			if (!$tags[1]) {
+			if ($tags[1] === []) {
 				continue;
 			}
-			if ($publication !== null || sizeof($tags[1]) !== 1) {
-				throw new InvalidArgumentException("$file: duplicate @mcp tag");
-			}
-			$publication = [
-				'summary' => self::summary($token[1]),
-				'annotations' => self::parseHints(trim($tags[1][0]), $file),
-			];
+			yield [$token[1], $tags[1]];
 		}
-		return $publication;
 	}
 
 	/**

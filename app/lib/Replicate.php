@@ -4,7 +4,6 @@ namespace Lib;
 
 use Fetch;
 use Result;
-use ResultError;
 
 /**
  * @phpstan-type ReplicateResponse array{id:string,error?:string,status:string}
@@ -29,10 +28,11 @@ final class Replicate {
 	}
 
 	/**
-	 * Run prediction on Replicate and return its results
-	 * @param string $version
-	 * @param array<mixed> $input
-	 * @return Result<string>
+	 * Submit a prediction without waiting for it to finish.
+	 *
+	 * @param string $version Use `owner/name` for the model endpoint or `owner/name:version` for a pinned version.
+	 * @param array<mixed> $input Model-specific values to send as prediction input.
+	 * @return Result<string> Prediction ID on success, or an HTTP or API failure with its context.
 	 */
 	public function run(string $version, array $input): Result {
 		if (strpos($version, ':') === false) {
@@ -59,7 +59,7 @@ final class Replicate {
 			/** @var Result<string> */
 			return err('e_replicate_http_error', $Res->err);
 		}
-		$result = $Res->unwrap();
+		$result = $Res->res;
 		if (isset($result['error'])) {
 			/** @var Result<string> */
 			return err('e_replicate_response_error', $result['error']);
@@ -69,22 +69,20 @@ final class Replicate {
 	}
 
 	/**
-	 * Run prediction on Replicate and wait for it to be completed
-	 * @param string $version
-	 * @param array<mixed> $input
-	 * @param int $timeout
-	 * @return Result<ReplicateResponse>
-	 * @throws ResultError
+	 * Submit a prediction and poll it unless submission fails.
+	 *
+	 * @param string $version Model reference (`owner/name` or `owner/name:version`) for the prediction.
+	 * @param array<mixed> $input Model-specific values to send as prediction input.
+	 * @param int $timeout Unix timestamp cutoff in seconds; omit or pass a nonpositive value for no cutoff.
+	 * @return Result<ReplicateResponse> Final prediction record or a submission, polling or timeout error.
 	 */
 	public function runAndWait(string $version, array $input, int $timeout = -1): Result {
 		$Res = $this->run($version, $input);
 		if ($Res->err) {
-			/** @var Result<ReplicateResponse> */
-			return err($Res->err);
+			return err($Res->err, $Res->res);
 		}
 
-		$id = $Res->unwrap();
-		return $this->wait($id, $timeout);
+		return $this->wait($Res->res, $timeout);
 	}
 
 	/**
@@ -97,11 +95,11 @@ final class Replicate {
 	}
 
 	/**
-	 * Wait for the prediction to be completed
-	 * @param string $id
-	 * @param int $timeout
-	 * @return Result<ReplicateResponse>
-	 * @throws ResultError
+	 * Poll until the prediction leaves the starting or processing state.
+	 *
+	 * @param string $id Prediction ID returned by submission, used to look up the same job on each poll.
+	 * @param int $timeout Unix timestamp checked after each poll; omit or pass a nonpositive value for no cutoff.
+	 * @return Result<ReplicateResponse> Final prediction (including failed jobs), or a request or timeout error.
 	 */
 	public function wait(string $id, int $timeout = -1): Result {
 		$Res = $this->get($id);
@@ -110,7 +108,7 @@ final class Replicate {
 		}
 
 		$start = time();
-		$info = $Res->unwrap();
+		$info = $Res->res;
 
 		while (!$this->isDone($info)) {
 			sleep(1);
@@ -119,7 +117,7 @@ final class Replicate {
 			if ($Res->err) {
 				return $Res;
 			}
-			$info = $Res->unwrap();
+			$info = $Res->res;
 			if ($timeout > 0 && $start > $timeout) {
 				/** @var Result<ReplicateResponse> */
 				return err('e_replicate_timeout');

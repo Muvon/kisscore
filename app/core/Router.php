@@ -24,15 +24,21 @@ final class Router
 				$aArr = $a;
 				/** @var array<mixed> $bArr */
 				$bArr = $b;
-				return (sizeof($aArr) > sizeof($bArr)) ? 1 : -1;
+				// Inferred-route ranking metadata is not a binding.
+				$a_size = sizeof($aArr) - (int)isset($aArr['specificity_length']);
+				$b_size = sizeof($bArr) - (int)isset($bArr['specificity_length']);
+				return ($a_size > $b_size) ? 1 : -1;
 			}
 		);
 
 		$map = [];
+		$lengths = [];
 
 		foreach ($routes as $route => $routeParams) {
 			/** @var array<mixed> $params */
 			$params = $routeParams;
+			$lengths[$route] = $params['specificity_length'] ?? strlen((string)$route);
+			unset($params['specificity_length']);
 			$zone = array_shift($params);
 			$method = array_shift($params);
 			$action = array_shift($params);
@@ -48,7 +54,7 @@ final class Router
 
 		// Sort by specificity
 		usort(
-			$map, function ($a, $b) {
+			$map, function ($a, $b) use ($lengths) {
 				$a_wildcards = substr_count($a['pattern'], '(');
 				$b_wildcards = substr_count($b['pattern'], '(');
 
@@ -56,7 +62,7 @@ final class Router
 					return $a_wildcards <=> $b_wildcards;
 				}
 
-				return strlen($b['pattern']) - strlen($a['pattern']);
+				return $lengths[$b['pattern']] <=> $lengths[$a['pattern']];
 			}
 		);
 
@@ -105,13 +111,55 @@ final class Router
 		}
 	}
 
+	/**
+	 * Anchor a route expression for matching against the entire request path.
+	 *
+	 * @param string $pattern Route expression without PCRE delimiters.
+	 */
 	public static function routeRegex(string $pattern): string {
 		return '/^' . str_replace('/', '\/', $pattern) . '$/';
 	}
 
 	/**
-	 * Match URL against routes
+	 * Inspect the compiled route’s capture layout without requiring a matching URL.
+	 *
+	 * @param string $pattern Raw route expression to wrap with the same delimiters and anchors as runtime routes.
+	 * @return array{int,list<string>,bool} Count, inferred names (empty unless fully named), and any named capture.
+	 * @throws RuntimeException If PCRE cannot compile or probe the route expression.
+	 */
+	public static function routeCaptures(string $pattern): array {
+		$regex = self::routeRegex($pattern);
+		// The empty alternative exposes capture metadata without matching the route itself.
+		$probe = substr_replace($regex, '|', 1, 0);
+		set_error_handler(
+			static function (int $severity, string $message): never {
+				throw new RuntimeException($message, $severity);
+			},
+			E_WARNING
+		);
+		try {
+			$matched = preg_match($probe, '', $matches, PREG_UNMATCHED_AS_NULL);
+		} finally {
+			restore_error_handler();
+		}
+
+		if ($matched !== 1) {
+			throw new RuntimeException(preg_last_error_msg());
+		}
+
+		$keys = array_keys($matches);
+		$count = sizeof(array_filter($keys, 'is_int')) - 1;
+		$names = array_values(array_filter($keys, 'is_string'));
+		return [$count, sizeof($names) === $count ? $names : [], $names !== []];
+	}
+
+	/**
+	 * Select the first matching route in the resolved zone and bind numbered captures in order.
+	 *
+	 * @param string $url Request URL whose path is matched; an empty path selects the home route.
+	 * @param string $host Request host used to resolve a zone; omit to use the default zone.
 	 * @return array{action:string,params:array<string,string>,route:string,zone:string,method:string}|null
+	 *     Routing metadata and captured values, or null when no route matches.
 	 */
 	public static function match(string $url, string $host = ''): ?array {
 		static::init();
@@ -133,17 +181,15 @@ final class Router
 			/** @var string $regex */
 			$regex = $route['regex'];
 			if (preg_match($regex, $clean_url, $matches)) {
-				array_shift($matches);
-
 				$params = [];
 				/** @var array<string> $routeParams */
 				$routeParams = $route['params'] ?? [];
 				foreach ($routeParams as $i => $param_name) {
-					if (!isset($matches[$i])) {
+					if (!isset($matches[$i + 1])) {
 						continue;
 					}
 
-					$params[$param_name] = $matches[$i];
+					$params[$param_name] = $matches[$i + 1];
 				}
 
 				/** @var string $routeAction */
