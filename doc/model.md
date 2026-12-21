@@ -1,6 +1,6 @@
 # Model (Plugin\Data\Model)
 
-Models represent database rows; they do not authorize requests. This example uses an owner-only task on shard 0: the actor may create tasks for themselves, and missing and inaccessible tasks both return `e_task_not_found`. Only the title is writable; the response exposes only the ID and title.
+Models represent database rows; they do not authorize requests. This example uses an owner-only task on shard 0: the actor may create tasks for themselves, and the plain read returns `e_task_not_found` for both missing and inaccessible tasks. Locked updates and deletes throw `Error` if the row is missing. Only the title is writable; the response exposes only the ID and title.
 
 ## Task CRUD
 
