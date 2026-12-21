@@ -49,7 +49,21 @@ When the success types differ, copy the checked failure with `return err($result
 
 Reserve `unwrap()` for invariants where failure is exceptional; use `unwrapOr()` only for an intentional fallback. Don't wrap routine business failures in exceptions or catch everything in actions and services. Unexpected throws reach the scaffold's HTTP boundary, which logs them and returns HTTP 500.
 
-Keep non-HTTP use cases on plain error keys. At the action boundary, an optional single `:status` suffix (as in the example) sets a supported 4xx/5xx status immediately and is stripped from the error key. Without an existing error status, a truthy error returned by the action gets 400. Expose only client-safe error context.
+Use a stable lowercase snake_case identifier starting with `e_`. Put details in the second argument (`$res`), not in the key. Details are sent to the client: pass only values the caller is allowed to see, never raw exception messages, upstream response bodies, secrets, or internal diagnostics. Log internal details separately.
+
+```php
+// Good: stable key; the request-facing reference is safe to disclose.
+return err('e_dashboard_reference_missing:404', ['reference' => $reference]);
+```
+
+```php
+// Bad: the suffix is for an HTTP status, not application details.
+return err('e_dashboard_reference_missing:' . $table . ':' . $id);
+// Bad: exception messages are not error keys.
+return err($error->getMessage());
+```
+
+Keep non-HTTP use cases on plain error keys. At the action boundary, `err()` and `Result::err()` accept one optional `:status` suffix for a supported 4xx/5xx status; it sets the status immediately and is stripped from the stored key. Without an existing error status, a truthy error returned by the action gets 400. With `new Result($err, $res)`, use a plain key or `null` for success; the constructor does not parse status suffixes.
 
 ## Decide where the code belongs
 
@@ -110,10 +124,12 @@ During development, use cheap, targeted checks as needed: lint changed PHP files
 
 Keep level 9: narrow `mixed` at the boundary, give services native types, and use PHPDoc only for types the code actually guarantees. Fix undefined locals at the import or assignment and fix type findings at the source; don't add blanket casts, suppressions or baseline entries to pass analysis.
 
-**KissCore lint rules (optional for apps):** With PHPStan 2.3 or 2.4, add `phpstan/phpstan-strict-rules:^2.0.12` as a dev dependency and include `vendor/muvon/kisscore/phpstan-rules.neon` in `phpstan.neon`. This enables `cast.useless` and the single-use field alias lint. If you already include `phpstan-casts.neon`, replace that entry with `phpstan-rules.neon`; do not include both. The casts-only include still works on its own, and `phpstan-base.neon` is unchanged. Do not load strict-rules’ own `rules.neon`. If you use `phpstan/extension-installer`, add `phpstan/phpstan-strict-rules` to `extra.phpstan/extension-installer.ignore` in `composer.json` before installing it.
+**KissCore lint rules (optional for apps):** With PHPStan 2.3 or 2.4, add `phpstan/phpstan-strict-rules:^2.0.12` as a dev dependency and include `vendor/muvon/kisscore/phpstan-rules.neon` in `phpstan.neon`. This enables `cast.useless`, the single-use field alias lint, and `kisscore.errorKey`. If you already include `phpstan-casts.neon`, replace that entry with `phpstan-rules.neon`; do not include both. The casts-only include still works on its own, and `phpstan-base.neon` is unchanged. Do not load strict-rules’ own `rules.neon`. If you use `phpstan/extension-installer`, add `phpstan/phpstan-strict-rules` to `extra.phpstan/extension-installer.ignore` in `composer.json` before installing it.
 
 Inline a trivial alias used once: prefer `return Plans::isPaid($Account['plan']);` over `$plan = $Account['plan']; return Plans::isPaid($plan);`. Keep a variable when you reuse it or when naming a nontrivial value makes the code clearer.
 
 The alias lint checks only adjacent statements at the top level of a function or method body where a simple field alias is used as the sole positional argument to a resolvable by-value call. It does not autofix.
+
+The error-key lint checks resolved calls to `err()`, `Result::err()`, and `new Result(...)`, including named arguments. It checks inferred constant keys (including finite alternatives) and rejects direct `getMessage()` keys or inline concatenation and interpolation that cannot be resolved to valid keys. It allows forwarding a dynamic key such as `err($result->err, $result->res)` after checking for failure. It does not trace arbitrary strings through variables or indirect calls, inspect unpacked arguments, or validate the safety of `$res`. It adds no runtime checks.
 
 See [routing](routing.md), [models](model.md), [database](database.md), and the [HTTP client](http-client.md) for API details.

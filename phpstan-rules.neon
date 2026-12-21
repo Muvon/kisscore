@@ -3,3 +3,4 @@ includes:
 
 rules:
 	- KC\PHPStan\SingleUseFieldAliasRule
+	- KC\PHPStan\ErrorKeyRule
