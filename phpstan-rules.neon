@@ -1,0 +1,5 @@
+includes:
+	- phpstan-casts.neon
+
+rules:
+	- KC\PHPStan\SingleUseFieldAliasRule

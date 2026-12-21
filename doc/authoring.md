@@ -110,6 +110,10 @@ During development, use cheap, targeted checks as needed: lint changed PHP files
 
 Keep level 9: narrow `mixed` at the boundary, give services native types, and use PHPDoc only for types the code actually guarantees. Fix undefined locals at the import or assignment and fix type findings at the source; don't add blanket casts, suppressions or baseline entries to pass analysis.
 
-**Redundant casts (optional for apps):** Add `phpstan/phpstan-strict-rules:^2.0.12` as a dev dependency and append `vendor/muvon/kisscore/phpstan-casts.neon` to your `phpstan.neon` includes. This enables only `cast.useless`; it leaves necessary conversions and intentional `(void)` discards alone. Do not include the package's `rules.neon`. If you use `phpstan/extension-installer`, add `phpstan/phpstan-strict-rules` to `extra.phpstan/extension-installer.ignore` in `composer.json` before installing it, so the full ruleset isn't loaded automatically.
+**KissCore lint rules (optional for apps):** With PHPStan 2.3 or 2.4, add `phpstan/phpstan-strict-rules:^2.0.12` as a dev dependency and include `vendor/muvon/kisscore/phpstan-rules.neon` in `phpstan.neon`. This enables `cast.useless` and the single-use field alias lint. If you already include `phpstan-casts.neon`, replace that entry with `phpstan-rules.neon`; do not include both. The casts-only include still works on its own, and `phpstan-base.neon` is unchanged. Do not load strict-rules’ own `rules.neon`. If you use `phpstan/extension-installer`, add `phpstan/phpstan-strict-rules` to `extra.phpstan/extension-installer.ignore` in `composer.json` before installing it.
+
+Inline a trivial alias used once: prefer `return Plans::isPaid($Account['plan']);` over `$plan = $Account['plan']; return Plans::isPaid($plan);`. Keep a variable when you reuse it or when naming a nontrivial value makes the code clearer.
+
+The alias lint checks only adjacent statements at the top level of a function or method body where a simple field alias is used as the sole positional argument to a resolvable by-value call. It does not autofix.
 
 See [routing](routing.md), [models](model.md), [database](database.md), and the [HTTP client](http-client.md) for API details.
