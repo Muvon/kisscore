@@ -1,0 +1,5 @@
+parameters:
+	scanFiles:
+		- swoole-response.stub
+	stubFiles:
+		- swoole.stub

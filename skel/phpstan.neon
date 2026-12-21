@@ -1,6 +1,6 @@
-# Inherits `level` + infer flags from the kisscore base (single source of truth
-# for the Muvon PHPStan standard). Only paths belong here — the base is
-# deliberately path-free. Override any inherited value below to diverge.
+# Inherits level 9 and inference settings from kisscore.
+# The base loads shared signatures only if PHPStan runs with Swoole 6.3.0.
+# Set project-specific analysis paths here.
 includes:
 	- vendor/muvon/kisscore/phpstan-base.neon
 
