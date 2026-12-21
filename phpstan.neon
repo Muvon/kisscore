@@ -1,5 +1,6 @@
 includes:
 	- phpstan-base.neon
+	- phpstan-casts.neon
 parameters:
 	scanFiles:
 		- tests/stubs/mcp.stub

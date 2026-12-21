@@ -110,4 +110,6 @@ During development, use cheap, targeted checks as needed: lint changed PHP files
 
 Keep level 9: narrow `mixed` at the boundary, give services native types, and use PHPDoc only for types the code actually guarantees. Fix undefined locals at the import or assignment and fix type findings at the source; don't add blanket casts, suppressions or baseline entries to pass analysis.
 
+**Redundant casts (optional for apps):** Add `phpstan/phpstan-strict-rules:^2.0.12` as a dev dependency and append `vendor/muvon/kisscore/phpstan-casts.neon` to your `phpstan.neon` includes. This enables only `cast.useless`; it leaves necessary conversions and intentional `(void)` discards alone. Do not include the package's `rules.neon`. If you use `phpstan/extension-installer`, add `phpstan/phpstan-strict-rules` to `extra.phpstan/extension-installer.ignore` in `composer.json` before installing it, so the full ruleset isn't loaded automatically.
+
 See [routing](routing.md), [models](model.md), [database](database.md), and the [HTTP client](http-client.md) for API details.
