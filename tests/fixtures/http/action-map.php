@@ -1,3 +1,6 @@
 <?php declare(strict_types=1);
 
-return ['users/get' => __DIR__ . '/result-action.php'];
+return [
+	'home' => __DIR__ . '/result-action.php',
+	'users/get' => __DIR__ . '/result-action.php',
+];

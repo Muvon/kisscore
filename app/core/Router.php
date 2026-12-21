@@ -164,7 +164,7 @@ final class Router
 	public static function match(string $url, string $host = ''): ?array {
 		static::init();
 
-		$clean_url = trim(parse_url($url, PHP_URL_PATH) ?: '', '/');
+		$clean_url = static::normalizePath($url);
 		if ($clean_url === '') {
 			$clean_url = 'home';
 		}
@@ -209,6 +209,14 @@ final class Router
 		}
 
 		return null;
+	}
+
+	private static function normalizePath(string $url): string {
+		// A slash-prefixed request target is a path even when it starts with "//".
+		$path = str_starts_with($url, '/')
+		? substr($url, 0, strcspn($url, '?#'))
+		: (parse_url($url, PHP_URL_PATH) ?: '');
+		return trim($path, '/');
 	}
 
 	/**

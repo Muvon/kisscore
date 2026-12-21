@@ -182,9 +182,6 @@ final class Request {
 			foreach ($route_info['params'] as $key => $value) {
 				Input::set($key, $value);
 			}
-		} else {
-			$Request->setRoute('home')
-					->setAction('home');
 		}
 
 		return $Request;
@@ -297,8 +294,6 @@ final class Request {
 	 * @return string
 	 */
 	public function getAction(): string {
-		/** @var string $defaultAction */
-		$defaultAction = config('default.action');
-		return $this->action ?: $defaultAction;
+		return $this->action;
 	}
 }

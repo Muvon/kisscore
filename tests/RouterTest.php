@@ -1,5 +1,6 @@
 <?php declare(strict_types=1);
 
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
 /**
@@ -49,6 +50,26 @@ final class RouterTest extends TestCase {
 
 	public function testUnknownRouteReturnsNull(): void {
 		$this->assertNull(Router::match('does/not/exist', ''));
+	}
+
+	#[DataProvider('unknownPathsWithRepeatedLeadingSlashes')]
+	public function testUnknownPathWithRepeatedLeadingSlashesReturnsNull(string $path): void {
+		$this->assertNull(Router::match($path, ''));
+	}
+
+	/** @return iterable<string, array{string}> */
+	public static function unknownPathsWithRepeatedLeadingSlashes(): iterable {
+		yield 'double slash' => ['//unknown'];
+		yield 'triple slash' => ['///unknown'];
+		yield 'first segment cannot be discarded' => ['//unknown/home'];
+	}
+
+	public function testPathAndAbsoluteUrlKeepPathNormalization(): void {
+		$match = Router::match('blog/hello/5', '');
+		$this->assertNotNull($match);
+		$this->assertSame($match, Router::match('//blog/hello/5/?q=1#fragment', ''));
+		$this->assertSame($match, Router::match('//blog/hello/5/#fragment', ''));
+		$this->assertSame($match, Router::match('https://example.com/blog/hello/5/?q=1#fragment', ''));
 	}
 
 	public function testRouteMatchesOnlyWithinItsZone(): void {

@@ -147,7 +147,7 @@ Routes are defined via `@route` annotations and compiled to a map on `bin/init`.
 ```
 
 **Zones** map to subdomains: `@zone api` matches `api.example.com`. Unmatched URLs
-fall back to the `default.action` from config.
+return HTTP 404 with the `e_route_not_found` Result error.
 
 See [doc/routing.md](doc/routing.md) for the full routing reference.
 

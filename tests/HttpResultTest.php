@@ -150,6 +150,36 @@ final class HttpResultTest extends TestCase {
 		yield 'debug' => [true];
 	}
 
+	#[DataProvider('unmatchedRoutes')]
+	public function testUnmatchedRouteReturns404(string $uri, string $host): void {
+		$this->request(static fn(): string => 'home', uri: $uri, host: $host);
+
+		$body = App::process();
+
+		self::assertSame(404, Response::current()->getStatus());
+		self::assertSame(['e_route_not_found', null], json_decode($body, true, 512, JSON_THROW_ON_ERROR));
+		self::assertSame('application/json;charset=utf-8', Response::current()->getHeaders()['Content-type']);
+		self::assertSame('', Request::current()->getRoute());
+		self::assertSame('', Request::current()->getAction());
+	}
+
+	/** @return iterable<string, array{string, string}> URI and host for each miss. */
+	public static function unmatchedRoutes(): iterable {
+		yield 'unknown path in www' => ['/does/not/exist', 'www.example.com'];
+		yield 'unknown path in api' => ['/does/not/exist', 'api.example.com'];
+		yield 'api route in www' => ['/users/42', 'www.example.com'];
+		yield 'repeated leading slashes in www' => ['//unknown/home', 'www.example.com'];
+	}
+
+	public function testMatchedRootExecutesHomeAction(): void {
+		$this->request(static fn(): string => 'home', 'GET', '/', 'www.example.com');
+
+		self::assertSame('home', App::process());
+		self::assertSame(200, Response::current()->getStatus());
+		self::assertSame('home', Request::current()->getRoute());
+		self::assertSame('home', Request::current()->getAction());
+	}
+
 	public function testMethodNotAllowedDoesNotExecuteAction(): void {
 		$this->request(static fn(): never => throw new LogicException('action ran'), 'GET');
 
@@ -205,15 +235,15 @@ final class HttpResultTest extends TestCase {
 	 * Reset response state and dispatch the supplied callback through the annotated action fixture.
 	 *
 	 * @param Closure():mixed $action Callback whose result or exception the HTTP processor handles.
-	 * @param string $method HTTP method to test against the route restriction; POST is allowed and is the default.
 	 */
-	private function request(Closure $action, string $method = 'POST'): void {
+	private function request(
+		Closure $action,
+		string $method = 'POST',
+		string $uri = '/users/42',
+		string $host = 'api.example.com',
+	): void {
 		Response::current(true);
 		Input::setParser(static fn(): array => ['action' => $action]);
-		Request::current(static fn() => Request::init(
-			request_uri: '/users/42',
-			method: $method,
-			host: 'api.example.com',
-		));
+		Request::current(static fn() => Request::init(request_uri: $uri, method: $method, host: $host));
 	}
 }

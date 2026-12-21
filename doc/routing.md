@@ -269,6 +269,6 @@ and wins instead.
 
 ## Error Handling
 
-- **No route match**: Falls back to `default.action` from config (typically `home`)
+- **No route match**: Responds with HTTP 404 and the `e_route_not_found` Result error. The root path (`/`) still dispatches to `home` when that route matches in the request’s zone.
 - **Unexpected exception**: The scaffold logs it and sends HTTP 500; return expected failures as Results instead.
 - **Zone mismatch**: Route is skipped, matching continues

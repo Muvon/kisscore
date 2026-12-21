@@ -21,9 +21,6 @@ common:test:
 common:production:
   domain: '{{PROJECT}}.com'
 
-default:
-  action: 'home'
-
 session:
   name: 'KISS'
   save_handler: 'files'

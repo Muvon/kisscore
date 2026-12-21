@@ -176,9 +176,15 @@ final class App {
 	/**
 	 * Run the routed action in the current request without choosing a response encoding.
 	 *
-	 * @return mixed The action’s return value, or a method-refusal payload if it cannot run.
+	 * @return mixed The action’s return value or the routing or method error if it cannot run.
 	 */
 	public static function executeAction(): mixed {
+		$Request = Request::current();
+		$action_name = $Request->getAction();
+		if ($action_name === '') {
+			return err('e_route_not_found:404');
+		}
+
 		if (!isset(static::$action_map)) {
 			/** @var string $action_map_file */
 			$action_map_file = config('common.action_map_file');
@@ -187,10 +193,9 @@ final class App {
 			static::$action_map = $loaded_map;
 		}
 
-		$Request = Request::current();
 		$Response = Response::current();
 
-		$action = static::$action_map[$Request->getAction()];
+		$action = static::$action_map[$action_name];
 
 		// Enforce the action's @method annotation before running it: a 405 payload
 		// short-circuits the include, null means the method is allowed.
