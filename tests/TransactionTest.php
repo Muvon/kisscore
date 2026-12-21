@@ -603,24 +603,26 @@ final class TransactionTest extends TestCase {
 	}
 
 	#[RequiresPhpExtension('mysqli')]
-	public function testLockedMissReturnsFreshNonexistingModels(): void {
+	public function testLockedMissThrowsAndRollsBack(): void {
 		$rows = $this->createStub(mysqli_result::class);
 		$rows->method('fetch_all')->willReturn([]);
 		$connection = $this->connection(0, 1);
-		$connection->expects(self::exactly(2))
+		$connection->expects(self::once())
 			->method('query')
 			->with('SELECT * FROM kisscore_transaction_test WHERE id = 999 FOR UPDATE', MYSQLI_STORE_RESULT)
 			->willReturn($rows);
 
 		self::withConnection($connection, static function (): void {
-			$result = DB::transaction(static function (): Result {
-				$missing = TransactionTestModel::getForUpdate(999);
-				self::assertFalse($missing->exists());
-				self::assertSame([], $missing->getData());
-				self::assertNotSame($missing, TransactionTestModel::getForUpdate(999));
-				return err('e_not_found');
-			});
-			self::assertSame('e_not_found', $result->err);
+			try {
+				(void) DB::transaction(static function (): Result {
+					TransactionTestModel::getForUpdate(999);
+					self::fail('Expected getForUpdate to throw on a missing row');
+				});
+			} catch (Error $error) {
+				self::assertSame(Error::class, $error::class);
+				self::assertSame('Cant find row with requested id in database for update', $error->getMessage());
+			}
+			self::assertFalse(DB::inTransaction());
 		});
 	}
 }

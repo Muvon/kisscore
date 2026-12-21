@@ -321,8 +321,8 @@ abstract class Model implements ArrayAccess, JsonSerializable {
 	 * Read a row directly from the database and lock it for the caller’s transaction.
 	 *
 	 * @param int|string $id Primary key of the row to lock, using the model’s ID format.
-	 * @return static Existing locked model, or a fresh nonexisting model if no row matches.
-	 * @throws Error If called outside a transaction.
+	 * @return static Existing locked model.
+	 * @throws Error If called outside a transaction or no row matches the ID.
 	 */
 	public static function getForUpdate(int|string $id): static {
 		if (!DB::inTransaction()) {
@@ -337,7 +337,7 @@ abstract class Model implements ArrayAccess, JsonSerializable {
 		);
 
 		if (!isset($rows[0])) {
-			return self::new();
+			throw new Error('Cant find row with requested id in database for update');
 		}
 
 		$Obj = (new static)->loadByData($rows[0]);

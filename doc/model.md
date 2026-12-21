@@ -130,8 +130,9 @@ final class TaskService {
      * @param int $actor_id Authenticated owner ID checked against the locked row.
      * @param int $id Primary key of the task to lock and update.
      * @param string $title Replacement title to validate while saving the locked task.
-     * @return Result<TaskView> Updated task, not-found result or validation failure.
-     * @throws \Throwable If the transaction or database work fails with an exception.
+     * @return Result<TaskView> Updated task, not-found result for an inaccessible task, or validation failure.
+     * @throws \Error If the task does not exist.
+     * @throws \Throwable If the transaction or other database work throws.
      */
     #[\NoDiscard]
     public static function update(int $actor_id, int $id, string $title): Result {
@@ -150,8 +151,9 @@ final class TaskService {
      *
      * @param int $actor_id Authenticated owner ID checked against the locked row.
      * @param int $id Primary key of the task to lock and delete.
-     * @return Result<null> Success with no payload, or not-found for a missing or inaccessible task.
-     * @throws \Throwable If deletion or the transaction fails with an exception.
+     * @return Result<null> Success with no payload, or not-found for an inaccessible task.
+     * @throws \Error If the task does not exist.
+     * @throws \Throwable If deletion or other transaction work throws.
      */
     #[\NoDiscard]
     public static function delete(int $actor_id, int $id): Result {
@@ -208,7 +210,7 @@ A blank, over-160-byte or invalid UTF-8 title returns `e_error_list` with `['tit
 
 ## Locking and data access
 
-`getForUpdate()` queries shard 0 directly, bypassing cached reads. A miss returns a fresh model with `exists() === false`; check before saving or you can accidentally insert. Outside a transaction it throws `Error`. See the [transaction contract and migration](authoring.md#transactions-cache-and-effects).
+`getForUpdate()` queries shard 0 directly, bypassing cached reads. It returns the locked model on a hit and throws `Error` on a miss or when called outside a transaction. In the update and delete examples, a missing-row `Error` escapes the callback, so `DB::transaction()` rolls back and rethrows it rather than returning a not-found Result. See the [transaction contract and migration](authoring.md#transactions-cache-and-effects).
 
 Use array access for individual fields or `getData()` for the full internal row. JSON serialization also returns the full row, not an authorized response; project explicitly as above. For field transforms, override `getTransformers()` with a field-to-`[encode, decode]` map and keep the row shape aligned with decoded values.
 
