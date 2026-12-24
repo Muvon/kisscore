@@ -21,6 +21,15 @@ final class InputTest extends TestCase {
 		$this->assertSame(['n' => 7], $out);
 	}
 
+	public function testNullableStaysNullOnlyWhenAbsent(): void {
+		$given = ['zero' => '0', 'empty' => '', 'off' => 'off'];
+		$out = Input::extractTypified(
+			['zero:?int', 'empty:?string', 'off:?bool', 'none:?string', 'items:?array'],
+			static fn($k, $d) => $given[$k] ?? $d
+		);
+		$this->assertSame(['zero' => 0, 'empty' => '', 'off' => false, 'none' => null, 'items' => null], $out);
+	}
+
 	public function testGetReturnsParsedParams(): void {
 		Input::setParser(static fn() => ['a' => 1, 'b' => 'x']);
 		$this->assertSame(1, Input::get('a'));

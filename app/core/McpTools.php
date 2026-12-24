@@ -2,8 +2,21 @@
 
 /** @phpstan-import-type Tool from McpCatalog */
 final class McpTools {
-	/** @param array<string,Tool> $tools */
-	public function __construct(private readonly array $tools, private readonly string $target_host) {
+	/** A tool's text reads like the body of the action's HTTP response. */
+	private const JSON = JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_IGNORE;
+
+	/**
+	 * @param array<string,Tool> $tools
+	 * @param string $name Server name a client shows and logs.
+	 * @param string $instructions How to use the tools together, for the client's model; '' sends none.
+	 */
+	public function __construct(
+		private readonly array $tools,
+		private readonly string $target_host,
+		private readonly string $name = 'KissCore',
+		private readonly string $version = '1',
+		private readonly string $instructions = '',
+	) {
 	}
 
 	/** Current authenticated app identity, scoped to this request only. */
@@ -14,7 +27,7 @@ final class McpTools {
 	}
 
 	public function server(McpAccess $Access, object $Caller, string $ip): Mcp\Server {
-		$Server = new Mcp\Server('KissCore', '1', (object)['tools' => (object)[]]);
+		$Server = new Mcp\Server($this->name, $this->version, (object)['tools' => (object)[]], instructions: $this->instructions);
 		foreach ($this->tools as $name => $tool) {
 			if (!$Access->allows($Caller, $tool['action'])) {
 				continue;
@@ -30,6 +43,9 @@ final class McpTools {
 					'required' => $tool['required'], 'additionalProperties' => false,
 				],
 			];
+			if (isset($tool['title'])) {
+				$Definition->title = $tool['title'];
+			}
 			if (!empty($tool['annotations'])) {
 				$Definition->annotations = (object)$tool['annotations'];
 			}
@@ -46,7 +62,7 @@ final class McpTools {
 		if (!$Access->allows($Caller, $tool['action'])) {
 			throw new Mcp\RpcError(-32602, 'Unknown tool: ' . str_replace('/', '_', $tool['action']));
 		}
-		$args = (array)($Params->arguments ?? []);
+		$args = self::given($tool, (array)($Params->arguments ?? []));
 		$error = self::argumentError($tool, $args);
 		if ($error !== null) {
 			return self::result($error, true);
@@ -59,15 +75,45 @@ final class McpTools {
 	}
 
 	/**
+	 * Some models fill an optional argument they leave out with an empty text. Where the argument lists its
+	 * values that can mean nothing else, so it is dropped here.
+	 *
+	 * @param Tool $tool
+	 * @param array<string,mixed> $args
+	 * @return array<string,mixed>
+	 */
+	private static function given(array $tool, array $args): array {
+		return array_filter(
+			$args,
+			static fn(mixed $value, string $key): bool => $value !== '' || in_array($key, $tool['required'], true)
+				|| in_array('', $tool['properties'][$key]['enum'] ?? [''], true),
+			ARRAY_FILTER_USE_BOTH
+		);
+	}
+
+	/**
 	 * @param Tool $tool
 	 * @param array<string,mixed> $args
 	 */
 	private static function argumentError(array $tool, array $args): ?string {
-		if (array_diff_key($args, $tool['properties']) || array_diff($tool['required'], array_keys($args))) {
-			return 'Unknown or missing tool argument';
+		$unknown = array_diff_key($args, $tool['properties']);
+		if ($unknown !== []) {
+			return 'Unknown argument: ' . implode(', ', array_keys($unknown));
+		}
+		$missing = array_diff($tool['required'], array_keys($args));
+		if ($missing !== []) {
+			return 'Missing argument: ' . implode(', ', $missing);
 		}
 		foreach ($args as $key => $value) {
-			$valid = match ($tool['properties'][$key]['type']) {
+			// Models send null for an optional argument they leave out; the importer reads it the same way.
+			if ($value === null && !in_array($key, $tool['required'], true)) {
+				continue;
+			}
+			$property = $tool['properties'][$key];
+			if (isset($property['enum']) && !in_array($value, $property['enum'], true)) {
+				return "Invalid argument: $key must be one of: " . implode(', ', $property['enum']);
+			}
+			$valid = match ($property['type']) {
 				'integer' => is_int($value),
 				'number' => is_float($value) || is_int($value),
 				'boolean' => is_bool($value),
@@ -134,16 +180,20 @@ final class McpTools {
 			if ($value instanceof Result) {
 				$value = $value->err !== null ? $value->toArray() : $value->res;
 			}
-			return self::result(is_string($value) ? $value : json_encode($value, JSON_THROW_ON_ERROR), $failed);
+			return self::result(is_string($value) ? $value : json_encode($value, self::JSON | JSON_THROW_ON_ERROR), $failed);
 		} catch (ResultError $Refusal) {
 			$message = $Refusal->getMessage();
 			$Result = $Refusal->getResult();
 			// Encode only context that unwrap() left out of its diagnostic message.
 			if ($Result !== null && $Result->res && $message === $Result->err) {
-				$message .= ': ' . json_encode($Result->res);
+				$message .= ': ' . json_encode($Result->res, self::JSON);
 			}
 
 			return self::result($message, true);
+		} catch (Throwable $Exception) {
+			// The client only learns that the tool failed, so this is the one trace of why.
+			App::logException($Exception);
+			throw $Exception;
 		} finally {
 			Coro::clear('mcp_identity');
 		}

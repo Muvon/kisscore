@@ -6,7 +6,7 @@ class RpcError extends \RuntimeException {
 	public function __construct(int $code, string $message, mixed $data = null) {}
 }
 final class Server {
-	public function __construct(string $name, string $version, object $capabilities = new \stdClass()) {}
+	public function __construct(string $name, string $version, object $capabilities = new \stdClass(), string $instructions = '') {}
 	public function tool(object $definition, callable $handler): void {}
 }
 final readonly class HttpServer {

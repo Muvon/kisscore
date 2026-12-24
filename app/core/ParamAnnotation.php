@@ -1,17 +1,52 @@
 <?php declare(strict_types=1);
 
-/** @phpstan-type Param array{name:string,type:string,default:?string,description?:string} */
+/** @phpstan-type Param array{name:string,type:string,default:?string,description?:string,nullable?:true,enum?:list<string>} */
 final class ParamAnnotation {
 	/** @return list<Param> */
 	public static function parse(string $content, string $file): array {
 		// Keep the optional PHPDoc generic on its own line, even when generics are nested.
-		$tag = '~^\h*\*\h*@(?:var|param)\h+(?:([a-z]+)(?:<[^\r\n]*?>)?\h+)?\$([a-z_][a-z0-9_]*)([^\r\n]*)~im';
+		$tag = <<<'REGEX'
+~^\h*\*\h*@(?<tag>var|param)\h+
+(?:(?:
+	(?<optional>\??)(?<type>[a-z]+)(?:<[^\r\n]*?>)? |
+	(?<values>'[^'\r\n]*'(?:\|'[^'\r\n]*')*)(?<or_null>(?:\|null)?)
+)\h+)?
+\$(?<name>[a-z_][a-z0-9_]*)(?<tail>[^\r\n]*)~imx
+REGEX;
 		preg_match_all($tag, $content, $matches, PREG_SET_ORDER);
 		$params = [];
-		foreach ($matches as [, $type, $name, $tail]) {
-			$params[] = self::parameter($name, $type, $tail, $file);
+		foreach ($matches as $match) {
+			// Only @var says null or lists values: a helper's own PHPDoc in the file has such @param lines too.
+			if ($match['tag'] === 'param' && ($match['optional'] !== '' || $match['values'] !== '')) {
+				continue;
+			}
+			$type = $match['values'] === '' ? $match['type'] : 'string';
+			$param = self::parameter($match['name'], $type, $match['tail'], $file);
+			$params[] = $param + self::shape($match, $param['default'], "$file: \${$match['name']}");
 		}
 		return $params;
+	}
+
+	/**
+	 * What the type says beyond its name: the values it lists, and whether it takes null.
+	 * @param array<string> $match
+	 * @return array{enum?:list<string>,nullable?:true}
+	 */
+	private static function shape(array $match, ?string $default, string $location): array {
+		$shape = [];
+		if ($match['values'] !== '') {
+			$shape['enum'] = explode("'|'", substr($match['values'], 1, -1));
+			if ($default !== null && !in_array($default, $shape['enum'], true)) {
+				throw new InvalidArgumentException("$location default is not one of its values");
+			}
+		}
+		if ($match['optional'] !== '' || $match['or_null'] !== '') {
+			if ($default !== null) {
+				throw new InvalidArgumentException("$location is null when omitted and cannot have a default");
+			}
+			$shape['nullable'] = true;
+		}
+		return $shape;
 	}
 
 	/** @return Param */

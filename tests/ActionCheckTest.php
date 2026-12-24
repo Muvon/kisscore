@@ -87,6 +87,8 @@ PHP);
  * @route items
  * @var string $format="json"
  * @param int $id
+ * @var ?string $goal
+ * @var 'on'|'off'|null $state
  */
 throw new RuntimeException('Do not run action');
 PHP);
@@ -96,10 +98,13 @@ PHP);
 		$this->assertSame(
 			"$actions/a.php:3  ANY  zone=<default>  item/(?<id>\\d+)\n"
 			. "  captures: 1; bindings: id\n  import: string \$format = 'json'\n  import: int \$id\n"
+			. "  import: ?string \$goal\n  import: 'on'|'off'|null \$state\n"
 			. "$actions/a.php:4  ANY  zone=<default>  item/(?<id>\\d+)\n"
 			. "  captures: 1; bindings: id\n  import: string \$format = 'json'\n  import: int \$id\n"
+			. "  import: ?string \$goal\n  import: 'on'|'off'|null \$state\n"
 			. "$actions/a.php:5  ANY  zone=<default>  items\n"
 			. "  captures: 0; bindings: (none)\n  import: string \$format = 'json'\n  import: int \$id\n"
+			. "  import: ?string \$goal\n  import: 'on'|'off'|null \$state\n"
 			. "$actions/z.php:3  GET,POST  zone=api  item/(?<id>\\d+)\n"
 			. "  captures: 1; bindings: other\n  import: int \$other = 0\n"
 			. "error: $actions/z.php:3: Duplicate route 'item/(?<id>\\d+)'; first defined at $actions/a.php:3.\n",

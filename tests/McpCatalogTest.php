@@ -61,6 +61,9 @@ final class McpCatalogTest extends TestCase {
 		}
 		yield 'flat array' => ['value', ['id' => 7, 'extra' => null], 'e_bad: {"id":7,"extra":null}'];
 		yield 'nested scalars' => ['value', [[0]], 'e_bad: [[0]]'];
+		yield 'readable text' => ['value', ['name' => 'Привет', 'url' => 'https://a/b'], 'e_bad: {"name":"Привет","url":"https://a/b"}'];
+		yield 'nested readable text' => ['value', ['a' => ['b' => ['Привет/']]], 'e_bad: {"a":{"b":["Привет/"]}}'];
+		yield 'broken bytes' => ['value', ["a\xFFb"], 'e_bad: ["ab"]'];
 		yield 'direct object' => ['object', null, 'e_bad: 1'];
 		yield 'nested object' => ['nested object', null, 'e_bad: {"context":[1]}'];
 	}
@@ -78,6 +81,24 @@ final class McpCatalogTest extends TestCase {
 		$publication = McpCatalog::publication($source, '/show.php');
 		$this->assertSame("Show one user. Use for profile pages.\nReturns the public fields only.", $publication['summary'] ?? null);
 		$this->assertSame('One line.', McpCatalog::publication("<?php\n/** One line.\n * @mcp\n */", '/show.php')['summary'] ?? null);
+	}
+
+	public function testTitleIsPublishedBesideTheSummary(): void {
+		$doc = static fn(string $tags): string => "<?php\n/**\n * Show one user.\n$tags * @mcp readonly\n */";
+		$publication = McpCatalog::publication($doc(" * @title  Show a user \n"), '/show.php') ?? [];
+		$this->assertSame(['Show one user.', 'Show a user'], [$publication['summary'], $publication['title'] ?? null]);
+		$this->assertSame(['readOnlyHint' => true, 'destructiveHint' => false], $publication['annotations']);
+		$this->assertArrayNotHasKey('title', McpCatalog::publication($doc(''), '/show.php') ?? []);
+		$binding = ['file' => '/show.php', 'action' => 'user/show', 'method' => '', 'params' => []] + $publication;
+		$this->assertSame('Show a user', McpCatalog::compile(['users' => $binding], [])['user_show']['title'] ?? null);
+		foreach ([" * @title\n", " * @title a\n * @title b\n"] as $tags) {
+			try {
+				$_ = McpCatalog::publication($doc($tags), '/show.php');
+				self::fail('accepted: ' . $tags);
+			} catch (InvalidArgumentException $e) {
+				$this->assertSame('/show.php: expected one @title with a text', $e->getMessage());
+			}
+		}
 	}
 
 	public function testArgumentWithoutDefaultIsRequiredAndDefaultIsPublished(): void {
@@ -99,6 +120,37 @@ final class McpCatalogTest extends TestCase {
 		$this->assertSame(false, $tool['properties']['full']['default'] ?? null);
 		$this->assertSame('', $tool['properties']['q']['default'] ?? null);
 		$this->assertSame([], $tool['properties']['tags']['default'] ?? null);
+	}
+
+	public function testNullableIsOptionalWithoutADefaultAndValuesArePublished(): void {
+		$binding = ['file' => '/show.php', 'action' => 'user/show', 'summary' => '', 'method' => '', 'params' => []];
+		$source = <<<'SOURCE'
+<?php
+/**
+ * @var ?string $goal
+ * @var 'on'|'off'|null $state
+ * @var 'a'|'b' $kind
+ * @var 'a'|'b' $sort='b'
+ */
+SOURCE;
+		$imports = ['/show.php' => ParamAnnotation::parse($source, '/show.php')];
+		$tool = McpCatalog::compile(['users' => $binding], $imports)['user_show'];
+		$this->assertSame(['kind'], $tool['required']);
+		$expected = [
+			'goal' => ['type' => 'string'],
+			'state' => ['type' => 'string', 'enum' => ['on', 'off']],
+			'kind' => ['type' => 'string', 'enum' => ['a', 'b']],
+			'sort' => ['type' => 'string', 'enum' => ['a', 'b'], 'default' => 'b'],
+		];
+		$this->assertSame($expected, $tool['properties']);
+	}
+
+	public function testOfTwoDeclarationsOfOneNameTheLastCounts(): void {
+		$binding = ['file' => '/show.php', 'action' => 'user/show', 'summary' => '', 'method' => '', 'params' => []];
+		$needed = ['name' => 'limit', 'type' => 'int', 'default' => null];
+		$optional = ['default' => '10'] + $needed;
+		$required = static fn(array $params): array => McpCatalog::compile(['users' => $binding], ['/show.php' => $params])['user_show']['required'];
+		$this->assertSame([[], ['limit']], [$required([$needed, $optional]), $required([$optional, $needed])]);
 	}
 
 	public static function invalidTags(): iterable {

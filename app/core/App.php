@@ -22,10 +22,10 @@ final class App {
 		$params = Env::load($map_file ?: $param_map_file);
 		$args = [];
 		if (isset($params[$file])) {
-			/** @var array<array{name: string, type: string, default?: string}> $file_params */
+			/** @var array<array{name: string, type: string, default?: string, nullable?: true}> $file_params */
 			$file_params = $params[$file];
 			foreach ($file_params as $param) {
-				$args[] = $param['name'] . ':' . $param['type']
+				$args[] = $param['name'] . ':' . (isset($param['nullable']) ? '?' : '') . $param['type']
 				. (isset($param['default']) ? '=' . $param['default'] : '')
 				;
 			}

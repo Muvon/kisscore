@@ -103,7 +103,7 @@ final class ActionCheck {
 					$param['type'] === 'string' => ' = ' . var_export($value, true),
 					default => ' = ' . $value,
 				};
-				$imports .= "  import: {$param['type']} \${$param['name']}$default" . PHP_EOL;
+				$imports .= '  import: ' . self::typeName($param) . " \${$param['name']}$default" . PHP_EOL;
 			}
 			$listing = [
 				$inventory,
@@ -156,6 +156,18 @@ final class ActionCheck {
 			);
 		}
 		return [$captures, $names, $has_named_capture];
+	}
+
+	/**
+	 * Write an import's type the way its action declares it.
+	 *
+	 * @param Param $param Parsed import.
+	 */
+	private static function typeName(array $param): string {
+		$nullable = isset($param['nullable']);
+		return isset($param['enum'])
+			? "'" . implode("'|'", $param['enum']) . "'" . ($nullable ? '|null' : '')
+			: ($nullable ? '?' : '') . $param['type'];
 	}
 
 	/**

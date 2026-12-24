@@ -1,10 +1,11 @@
 <?php declare(strict_types=1);
 
 /**
- * @phpstan-type Publication array{summary:string,annotations:array<string,bool>}
- * @phpstan-type Binding array{file:string,action:string,summary:string,method:string,params:list<string>,annotations?:array<string,bool>}
- * @phpstan-type Property array{type:string|list<string>,description?:string,default?:int|float|bool|string|array{}}
- * @phpstan-type Tool array{action:string,pattern:string,segments:list<string>,method:string,description:string,properties:array<string,Property>,required:list<string>,annotations:array<string,bool>}
+ * @phpstan-type Publication array{summary:string,annotations:array<string,bool>,title?:string}
+ * @phpstan-type Binding array{file:string,action:string,summary:string,method:string,params:list<string>,annotations?:array<string,bool>,title?:string}
+ * @phpstan-import-type Param from ParamAnnotation
+ * @phpstan-type Property array{type:string|list<string>,enum?:list<string>,description?:string,default?:int|float|bool|string|array{}}
+ * @phpstan-type Tool array{action:string,pattern:string,segments:list<string>,method:string,description:string,properties:array<string,Property>,required:list<string>,annotations:array<string,bool>,title?:string}
  */
 final class McpCatalog {
 	private const HINTS = [
@@ -46,9 +47,22 @@ final class McpCatalog {
 			$publication = [
 				'summary' => self::summary($doc),
 				'annotations' => self::parseHints(trim($tags[0]), $file),
-			];
+			] + self::title($doc, $file);
 		}
 		return $publication;
+	}
+
+	/** @return array{title?:string} The tool's name as a person reads it, from `@title` in the same docblock. */
+	private static function title(string $doc, string $file): array {
+		preg_match_all('/^\h*\*\h*@title\b([^\r\n]*)/m', $doc, $tags);
+		if ($tags[1] === []) {
+			return [];
+		}
+		$title = trim($tags[1][0]);
+		if ($title === '' || sizeof($tags[1]) !== 1) {
+			throw new InvalidArgumentException("$file: expected one @title with a text");
+		}
+		return ['title' => $title];
 	}
 
 	/**
@@ -114,12 +128,16 @@ final class McpCatalog {
 			|| isset($annotations['idempotentHint']))) {
 			throw new InvalidArgumentException("$file: readonly cannot be combined with a write hint");
 		}
+		if (isset($annotations['readOnlyHint'])) {
+			// Left out, a client takes it as true, and some read this hint alone.
+			$annotations['destructiveHint'] = false;
+		}
 		return $annotations;
 	}
 
 	/**
 	 * @param array<string,Binding> $bindings
-	 * @param array<string,array<array{name:string,type:string,default?:?string,description?:string}>> $imports
+	 * @param array<string,list<Param>> $imports
 	 * @return array<string,Tool>
 	 */
 	public static function compile(array $bindings, array $imports): array {
@@ -133,15 +151,22 @@ final class McpCatalog {
 			if (str_contains($binding['method'], ',')) {
 				throw new InvalidArgumentException("$file: ambiguous MCP method");
 			}
-			$properties = self::argumentProperties($imports[$file] ?? [], $file);
-			$tools[$name] = self::tool((string)$pattern, $binding, $properties);
+			// Of two declarations of one name the last counts, as in the importer.
+			$params = array_column($imports[$file] ?? [], null, 'name');
+			// An argument may be left out when it has a default, or a type that takes null.
+			$needed = array_filter(
+				$params,
+				static fn(array $param): bool => ($param['default'] ?? null) === null && !isset($param['nullable'])
+			);
+			$properties = self::argumentProperties($params, $file);
+			$tools[$name] = self::tool((string)$pattern, $binding, $properties, array_column($needed, 'name'));
 		}
 		ksort($tools);
 		return $tools;
 	}
 
 	/**
-	 * @param array<array{name:string,type:string,default?:?string,description?:string}> $imports
+	 * @param array<Param> $imports
 	 * @return array<string,Property>
 	 */
 	private static function argumentProperties(array $imports, string $file): array {
@@ -156,10 +181,12 @@ final class McpCatalog {
 				default => throw new InvalidArgumentException("$file: unsupported MCP argument type {$param['type']}"),
 			};
 			$property = ['type' => $type];
+			if (isset($param['enum'])) {
+				$property['enum'] = $param['enum'];
+			}
 			if (isset($param['description'])) {
 				$property['description'] = $param['description'];
 			}
-			// No default means the action expects the caller to send it; a default makes it optional.
 			$default = $param['default'] ?? null;
 			if ($default !== null) {
 				$property['default'] = match ($type) {
@@ -178,9 +205,10 @@ final class McpCatalog {
 	/**
 	 * @param Binding $binding
 	 * @param array<string,Property> $properties
+	 * @param list<string> $needed Arguments the action cannot do without.
 	 * @return Tool
 	 */
-	private static function tool(string $pattern, array $binding, array $properties): array {
+	private static function tool(string $pattern, array $binding, array $properties, array $needed): array {
 		$file = $binding['file'];
 
 		$segments = [];
@@ -214,14 +242,12 @@ final class McpCatalog {
 		if ($required !== $binding['params']) {
 			throw new InvalidArgumentException("$file: capture count mismatch");
 		}
-		$without_default = static fn(array $property): bool => !array_key_exists('default', $property);
-		$required = [...$required, ...array_keys(array_filter($properties, $without_default))];
-		$required = array_values(array_unique($required));
+		$required = array_values(array_unique([...$required, ...$needed]));
 		return [
 			'action' => $binding['action'], 'pattern' => $pattern, 'method' => $binding['method'] ?: 'GET',
 			'description' => $binding['summary'], 'segments' => $segments,
 			'properties' => $properties, 'required' => $required,
 			'annotations' => $binding['annotations'] ?? [],
-		];
+		] + (isset($binding['title']) ? ['title' => $binding['title']] : []);
 	}
 }

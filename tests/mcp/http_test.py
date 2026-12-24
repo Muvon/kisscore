@@ -37,7 +37,7 @@ def port():
 
 class Mount(unittest.TestCase):
     @contextlib.contextmanager
-    def mount(self, dedicated=False, enabled=True, configured=True, package=True, issuer=ISSUER, php=None, extra_action=None, extra_config="", extra_body="return ok(1);", public_url=None):
+    def mount(self, dedicated=False, enabled=True, configured=True, package=True, issuer=ISSUER, php=None, extra_action=None, extra_config="", extra_body="return ok(1);", public_url=None, extra_oauth=""):
         api = port()
         listener = port() if dedicated else api
         # public_url: the client-facing resource, e.g. behind a TLS proxy whose host is no zone host.
@@ -72,7 +72,7 @@ mcp:
     issuer: {issuer}
     provider: App\\Access
     scopes: ['read']
-"""
+{extra_oauth}"""
                 if dedicated:
                     config += f"  port: {listener}\n  zone: api\n"
             tpl.write_text(config + extra_config)
@@ -152,7 +152,7 @@ mcp:
                 tools = catalog("alice")
                 self.assertEqual({"read"} if dedicated else {"read", "home"}, set(tools))
                 schema = tools["read"]["inputSchema"]
-                self.assertEqual(dict(type="object", properties=dict(id=dict(type="integer"), action=dict(type="string")),
+                self.assertEqual(dict(type="object", properties=dict(id=dict(type="integer"), action=dict(type="string", default="default")),
                                       required=["id"], additionalProperties=False), schema)
                 def call(token="alice", **arguments):
                     return self.rpc("tools/call", token, name="read", arguments=arguments)[2]
@@ -199,9 +199,88 @@ mcp:
     def test_action_refusal_is_a_tool_result(self):
         action = " * @route refuse\n * @mcp"
         with self.mount(extra_action=action, extra_body="err('e_forbidden', ['need' => 'use_mcp'])->unwrap();"):
-            result = self.rpc("tools/call", "alice", name="refuse", arguments={})[2]["result"]
+            result = self.rpc("tools/call", "alice", name="extra", arguments={})[2]["result"]
             self.assertTrue(result["isError"])
             self.assertEqual('e_forbidden: {"need":"use_mcp"}', result["content"][0]["text"])
+
+    def test_optional_scopes_are_offered_but_not_needed(self):
+        with self.mount(extra_oauth="    optional_scopes: ['write']\n"):
+            status, headers, _ = self.http("/tools/mcp", "")
+            self.assertEqual(401, status)
+            self.assertIn('scope="read write"', headers["WWW-Authenticate"])
+            self.assertNotIn("error=", headers["WWW-Authenticate"])
+            self.assertIn('error="invalid_token"', self.rpc("tools/list", "expired")[1]["WWW-Authenticate"])
+            metadata = self.http("/.well-known/oauth-protected-resource/tools/mcp")[2]
+            self.assertEqual(["read", "write"], metadata["scopes_supported"])
+            self.assertEqual(200, self.rpc("tools/list", "alice")[0])
+            status, headers, _ = self.rpc("tools/list", "limited")
+            self.assertEqual(403, status)
+            self.assertIn('scope="read", error="insufficient_scope"', headers["WWW-Authenticate"], "only what is required")
+
+    def test_server_names_itself(self):
+        def info():
+            return self.rpc("server/discover", "alice")[2]["result"]["_meta"]["io.modelcontextprotocol/serverInfo"]
+        with self.mount():
+            self.assertEqual({"name": "KissCore", "version": "1"}, info())
+        for version, shown in (("'2.5'", "2.5"), ("2.5", "2.5"), ("2", "2")):
+            with self.subTest(version=version), self.mount(extra_config=f"  name: shop\n  version: {version}\n"):
+                self.assertEqual({"name": "shop", "version": shown}, info())
+
+    def test_instructions_reach_both_handshakes(self):
+        def sent():
+            old = self.http("/tools/mcp", json.dumps(dict(jsonrpc="2.0", id=1, method="initialize", params=dict(
+                protocolVersion="2025-11-25", capabilities={}, clientInfo=dict(name="c", version="1")))),
+                {"Authorization": "Bearer alice", "Content-Type": "application/json",
+                 "Accept": "application/json, text/event-stream"})[2]
+            return [r.get("instructions") for r in (self.rpc("server/discover", "alice")[2]["result"], old["result"])]
+        with self.mount():
+            self.assertEqual([None, None], sent())
+        with self.mount(extra_config="  instructions: |-\n    Start with \"read\": it is – free.\n    - Then stop.\n"):
+            self.assertEqual(['Start with "read": it is – free.\n- Then stop.'] * 2, sent())
+
+    def test_optional_and_listed_arguments(self):
+        action = """ * @route extra
+ * @mcp
+ * @var string $id
+ * @var ?string $goal Empty clears it
+ * @var ?int $limit
+ * @var 'on'|'off'|null $state
+ * @var 'asc'|'desc' $sort='asc'"""
+        with self.mount(extra_action=action, extra_body="return ok([$id, $goal, $limit, $state, $sort]);"):
+            tools = self.rpc("tools/list", "alice")[2]["result"]["tools"]
+            schema = next(t for t in tools if t["name"] == "extra")["inputSchema"]
+            self.assertEqual(["id"], schema["required"])
+            self.assertEqual(dict(id=dict(type="string"), goal=dict(type="string", description="Empty clears it"),
+                                  limit=dict(type="integer"), state=dict(type="string", enum=["on", "off"]),
+                                  sort=dict(type="string", enum=["asc", "desc"], default="asc")), schema["properties"])
+            def call(**arguments):
+                result = self.rpc("tools/call", "alice", name="extra", arguments=arguments)[2]["result"]
+                text = result["content"][0]["text"]
+                return text if result["isError"] else json.loads(text)
+            self.assertEqual(["a", None, None, None, "asc"], call(id="a"))
+            self.assertEqual(["a", None, None, None, "asc"], call(id="a", goal=None, limit=None, state=None, sort=None))
+            self.assertEqual(["", "", 0, "off", "desc"], call(id="", goal="", limit=0, state="off", sort="desc"))
+            self.assertEqual("Missing argument: id", call())
+            self.assertEqual("Invalid argument: id", call(id=None))
+            self.assertEqual("Unknown argument: x, y", call(id="a", x=1, y=None))
+            self.assertEqual(["a", "", None, None, "asc"], call(id="a", goal="", state="", sort=""), "'' is no listed value")
+            self.assertEqual("Invalid argument: limit", call(id="a", limit=""))
+            for state in [" ", "On", 1, True]:
+                self.assertEqual("Invalid argument: state must be one of: on, off", call(id="a", state=state))
+            self.assertEqual([None, ["a", None, None, None, "asc"]], self.http("/extra?id=a")[2])
+            self.assertEqual([None, ["a", "", 0, "on", "asc"]], self.http("/extra?id=a&goal=&limit=0&state=on")[2])
+
+    def test_result_text_reads_like_the_http_response(self):
+        with self.mount(extra_action=" * @route extra\n * @mcp", extra_body="return ok(['Привет', 'a/b']);"):
+            result = self.rpc("tools/call", "alice", name="extra", arguments={})[2]["result"]
+            self.assertEqual('["Привет","a/b"]', result["content"][0]["text"])
+
+    def test_crash_is_logged_and_kept_from_the_client(self):
+        with self.mount(extra_action=" * @route extra\n * @mcp", extra_body="throw new RuntimeException('secret detail');") as root:
+            result = self.rpc("tools/call", "alice", name="extra", arguments={})[2]["result"]
+            self.assertTrue(result["isError"])
+            self.assertNotIn("secret detail", result["content"][0]["text"])
+            self.assertIn("secret detail", "".join(f.read_text() for f in (root / "env/log").glob("*.log")))
 
     def test_public_host_behind_proxy(self):
         url = "https://ex211.example.test/tools/mcp"
@@ -234,11 +313,12 @@ mcp:
             types = ["integer", "string", "string", ["array", "object"], "number", "integer", "integer", "string", "boolean"]
             descriptions = ["Maximum records per page", "Label (including spaces).", "Second label",
                             "Items to include", "Sampling rate", "Count without a default", "", "", "Switch"]
-            expected = {n: {"type": t, **({"description": d} if d else {})}
-                        for n, t, d in zip(names, types, descriptions)}
+            expected = {n: {"type": t, **({"description": d} if d else {}), **({"default": v} if n != "count" else {})}
+                        for n, t, d, v in zip(names, types, descriptions, defaults)}
             self.assertEqual(expected, schema["properties"])
+            self.assertEqual(["count"], schema["required"])
             self.assertEqual([None, defaults], self.http("/extra")[2])
-            result = self.rpc("tools/call", "alice", name="extra", arguments={})[2]["result"]
+            result = self.rpc("tools/call", "alice", name="extra", arguments={"count": 0})[2]["result"]
             self.assertFalse(result["isError"])
             self.assertEqual(defaults, json.loads(result["content"][0]["text"]))
             overrides = [0, "", "replacement", ["x"], 1.5, 6, 2, "filled", True]
@@ -248,17 +328,18 @@ mcp:
     def test_tool_annotations(self):
         for tag, hints in [
             ("@mcp", None),
-            ("@mcp readonly", {"readOnlyHint": True}),
+            ("@mcp readonly", {"readOnlyHint": True, "destructiveHint": False}),
             ("@mcp destructive, idempotent,openworld",
              {"destructiveHint": True, "idempotentHint": True, "openWorldHint": True}),
             ("@mcp additive,closedworld", {"destructiveHint": False, "openWorldHint": False}),
         ]:
-            with self.subTest(tag=tag), self.mount(extra_action=f" * Example tool.\n * @route extra\n * {tag}"):
+            with self.subTest(tag=tag), self.mount(extra_action=f" * Example tool.\n * @title An example\n * @route extra\n * {tag}"):
                 tools = self.rpc("tools/list", "alice")[2]["result"]["tools"]
                 by_name = {tool["name"]: tool for tool in tools}
                 self.assertIn("extra", by_name)
                 tool = by_name["extra"]
-                self.assertEqual("Example tool.", tool["description"])
+                self.assertEqual(["Example tool.", "An example"], [tool["description"], tool["title"]])
+                self.assertNotIn("title", by_name["read"])
                 if hints is None:
                     self.assertNotIn("annotations", tool)
                 else:

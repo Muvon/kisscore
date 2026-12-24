@@ -72,7 +72,9 @@ final readonly class Result {
 				static fn(mixed $value): bool => $value === null || is_scalar($value),
 			) : is_scalar($context);
 			if ($context && $diagnostic) {
-				$message .= ': ' . json_encode($context);
+				$message .= ': ' . json_encode(
+					$context, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_IGNORE
+				);
 			}
 			throw ResultError::fromResult($message, $this);
 		}

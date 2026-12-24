@@ -142,7 +142,7 @@ final class Input {
 	}
 
 	/**
-	 * Extract and typify parameters using a fetcher function.
+	 * Extract and typify parameters using a fetcher function. A type marked with ? keeps an absent value null.
 	 *
 	 * @param array<string> $args
 	 * @param Closure $fetcher ($key, $default)
@@ -151,18 +151,20 @@ final class Input {
 	public static function extractTypified(array $args, Closure $fetcher): array {
 		$params = [];
 		foreach ($args as $arg) {
-			if (!preg_match('#^([a-zA-Z0-9_]+)(?::([a-z]+))?(?:=(.*))?$#D', $arg, $m)) {
+			if (!preg_match('#^([a-zA-Z0-9_]+)(?::(\??)([a-z]+))?(?:=(.*))?$#D', $arg, $m)) {
 				continue;
 			}
-			$default = $m[3] ?? '';
-			$params[$m[1]] = $fetcher($m[1], ($m[2] ?? '') === 'array' && $default === '[]' ? [] : $default);
+			$type = $m[3] ?? '';
+			$nullable = ($m[2] ?? '') === '?';
+			$default = $m[4] ?? '';
+			$absent = $type === 'array' && $default === '[]' ? [] : $default;
+			$params[$m[1]] = $fetcher($m[1], $nullable ? null : $absent);
 
-			// Typify if type specified
-			if (!isset($m[2])) {
+			if ($type === '' || ($nullable && $params[$m[1]] === null)) {
 				continue;
 			}
 
-			$params[$m[1]] = typify($params[$m[1]], $m[2]);
+			$params[$m[1]] = typify($params[$m[1]], $type);
 		}
 		return $params;
 	}

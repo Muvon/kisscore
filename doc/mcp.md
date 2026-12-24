@@ -14,14 +14,16 @@ Add `@mcp` to an existing routed action to opt it in. No tool class, second rout
  */
 ```
 
-Bare `@mcp` publishes without an `annotations` field. To declare hints, list them after the tag, separated by commas (for example, `@mcp destructive,idempotent`). Only explicit hints appear in `tools/list`:
+Bare `@mcp` publishes without an `annotations` field. To declare hints, list them after the tag, separated by commas (for example, `@mcp destructive,idempotent`). Only these hints appear in `tools/list`:
 
 | Qualifier | MCP annotation |
 |---|---|
-| `readonly` | `readOnlyHint: true` |
+| `readonly` | `readOnlyHint: true`, `destructiveHint: false` |
 | `destructive` / `additive` | `destructiveHint: true` / `false` |
 | `idempotent` | `idempotentHint: true` |
 | `openworld` / `closedworld` | `openWorldHint: true` / `false` |
+
+Add `@title Show a user` to the same docblock, after the prose, for the short name a person sees in the client.
 
 Hints describe behavior; they do not enforce it or grant access. Init rejects unknown, repeated or conflicting hints, multiple `@mcp` tags, and write hints (`destructive`, `additive`, `idempotent`) combined with `readonly`.
 
@@ -46,6 +48,8 @@ After the normal `bin/init` and worker reload, an authorized client connecting t
 
 | Setting | Behavior |
 |---|---|
+| `name`, `version` | What the server calls itself to clients; `KissCore` and `1` when omitted. Quote the version: YAML reads `2.10` as `2.1`. |
+| `instructions` | How to use the tools together, sent to the client's model in `initialize` and `server/discover`; none when omitted. Some clients cut it (Codex and ChatGPT advise the first 512 characters for what matters most) and some ignore it, so each tool's description must be complete without it. |
 | No MCP config | No mount, no catalog required, no change to existing HTTP routes. |
 | Mount configured, disabled | No dedicated listener opens. In shared mode the reserved host/path returns 404, including for POST; never fall through to `home`. |
 | Enabled | Only routed actions with `@mcp` in the configured zone are candidates. Authenticate before exposing the list or executing a call. |
@@ -61,7 +65,7 @@ The action annotation scan in `app/core/Env.php` records the marker and optional
 | Name | Action ID relative to `app/actions`, with slashes replaced by underscores; e.g. `user/show.php` → `user_show`. This is a public name: renaming the file changes it. |
 | Description | The first plain-text summary in the publishing docblock describes the tool. Each argument gets its own `inputSchema.properties.<name>.description` from trailing prose in its [parameter declaration](routing.md), e.g. `@var $limit=10 Maximum results per page`. Without prose the property has no description field. |
 | Route and method | Reuse the compiled route, zone, method constraint and ordered capture names. Use the single annotated verb; if absent, use GET as the tool's concrete verb (HTTP continues to accept any). Do not infer read-only behavior from GET. |
-| Arguments | Named route captures are required; absent a declared type, describe them as strings. Other `@var`/`@param` inputs are optional under today's importer. Advertise canonical scalar types and the base PHP array's list/object shapes, not generic item types the parser discarded. Reject undeclared tool arguments. Leave omitted values and coercion to the existing importer; do not inject schema defaults. |
+| Arguments | Named route captures are required; absent a declared type, describe them as strings. Other `@var`/`@param` inputs are required unless they have a default (`$limit=10`) or a type that takes null (`?string`, `'on'|'off'|null`). Use the null type where leaving an argument out means something else than sending it empty; a client's `null` counts as left out. A list of values (`'on'|'off'`) becomes the schema's `enum`, and a call with another value is refused, except that an empty text for an optional one counts as left out, because some models fill unused arguments with it; over HTTP it is imported as plain text and not checked. Advertise canonical scalar types and the base PHP array's list/object shapes, not generic item types the parser discarded. Reject undeclared tool arguments. Leave omitted values and coercion to the existing importer; do not inject schema defaults. |
 
 V1 supports a single unambiguous route per exported action: literal segments and whole-segment named captures that bind to a single path segment. For example, `@route user/(\d+): user_id` plus `@var int $user_id` yields a required integer argument, but does not remove the digit check. At call time construct the concrete path from bound segments, run the ordinary router, and require the exact expected route, zone and action. Never dispatch a fallback or a different, higher-priority match.
 
@@ -101,6 +105,13 @@ An application without an identity service can run the authorization server itse
 
 **Local-only deployment:** the same discovery and authorization flow applies. For standards-based discovery use a client-reachable HTTPS resource and metadata URL on the loopback-only mount (or via a loopback-only TLS proxy); keep the issuer endpoints HTTPS. The issuer need not connect to the local MCP listener: the client fetches metadata, receives the callback, and calls MCP. Binding locally is not a substitute for validating tokens.
 
+**Scopes a person may withhold:** a token without one of `scopes` gets nowhere, so list there only what every caller needs. Put the rest in `optional_scopes`: the challenge to a caller without a token and the metadata offer them, so clients ask for them, but a token without them is let in. `McpAccess::allows()` then decides which tools such a caller sees and may call:
+
+```yaml
+    scopes: ['tools.read']
+    optional_scopes: ['tools.write']
+```
+
 ## Protocol implementation: our PHP extension
 
 Use the two layers from the sibling `../php-ext-mcp` project: **ext-mcp** supplies native protocol support backed by rmcp; its **muvon/mcp** Composer package supplies the PHP server classes. Loading `mcp.so` alone does not autoload those classes. MCP-enabled apps must have the matching package available to their autoloader; keep the base kisscore install independent of it. No third-party PHP MCP SDK, PSR-7 bridge or sidecar is required.
@@ -111,7 +122,7 @@ Pass that server, the allowed origins and the configured mount path to `Mcp\Http
 
 ## Connection, identity and dispatch
 
-1. **Connect.** The client is given one URL: the zone's API URL plus the configured path in shared mode, or the dedicated listener URL. Target the extension's stateless Streamable HTTP revision `2026-07-28`: support `server/discover`, `tools/list` and `tools/call`, and advertise tools only. Let `Mcp\HttpServer` handle protocol framing, per-request version metadata and routing-header checks. Its HTTP host rejects legacy `initialize`; do not promise `2025-11-25` HTTP clients or silently downgrade them.
+1. **Connect.** The client is given one URL: the zone's API URL plus the configured path in shared mode, or the dedicated listener URL. Target the extension's stateless Streamable HTTP revision `2026-07-28`: support `server/discover`, `tools/list` and `tools/call`, and advertise tools only. Let `Mcp\HttpServer` handle protocol framing, per-request version metadata and routing-header checks. Its HTTP host also answers clients of `2025-11-25`, which start with `initialize`, without keeping a session (extension revision `2fd1a87` and later).
 2. **Authenticate every request to the MCP transport.** The app provides a verifier for bearer tokens issued for this MCP resource and maps them to the app's caller identity. Require HTTPS for remote clients (HTTP is acceptable on loopback) and validate Origin when supplied. Missing/invalid token: 401 and a bearer challenge, not a tool result. For interactive clients use MCP protected-resource metadata and the app's OAuth provider; a private client can instead be provisioned with a suitable token. No token in the URL, arguments or logs; no forwarding MCP tokens to another service. Issuing credentials is not a kisscore responsibility.
 3. **Authorize list and call.** The app supplies a coarse permission check on (caller, action). Filter the list with it and recheck it for every call, even one made without listing. Treat hidden tools like unknown tools. Only the catalog may select the target. Per-record checks remain in the existing API; publication and discovery are not grants. Do not publish an action until its existing identity and ingress checks can be preserved.
 4. **Execute once.** Separate the execution portion of `App::process()` from its HTTP encoder. Both transports must use that executor for method enforcement, capture precedence, `Input::get()`/typification, action execution and outcome status. The action sees the target URI and method and the authenticated caller, not `POST /mcp` or the JSON-RPC envelope. Isolate its Request, Input, Response and caller context from the outer transport and other Swoole coroutines. Never cache caller-bound handlers, filtered lists or credentials across requests.
@@ -132,7 +143,7 @@ Production HTTPS must terminate at a trusted ingress; restrict direct network ac
 
 ## Delivery and acceptance gates
 
-1. **Prove the extension integration on the dev server.** The integration was tested against commit `050d754e6cccca9f2814b01a57f1f5bdff7f82dd` (ext-mcp 0.1.0). Pin a matching native build and PHP package from `../php-ext-mcp`. Start with its documented Swoole target (PHP 8.5.13 NTS, Swoole 6.3.0), run the extension's `ci/check.sh` with Swoole, then exercise a marked read-only action with an independent modern HTTP client. Check discovery, schema and argument fidelity, authenticated list/call isolation, and rejection of the legacy HTTP handshake.
+1. **Prove the extension integration on the dev server.** `mcp.instructions` needs a `muvon/mcp` package whose `Server` takes `instructions`; an older one fails at the first request. The rest of the integration was tested against commit `2fd1a8766e7fe4c450716a9aa33f61237462a538` (ext-mcp 0.1.0). Pin a matching native build and PHP package from `../php-ext-mcp`. Start with its documented Swoole target (PHP 8.5.13 NTS, Swoole 6.3.0), run the extension's `ci/check.sh` with Swoole, then exercise a marked read-only action with an independent modern HTTP client. Check discovery, schema and argument fidelity, authenticated list/call isolation, and the `2025-11-25` handshake.
 2. **Build the compiler and shared executor.** Fixture-test marked/unmarked actions, zones, name collisions, aliases and unsupported bindings. Run HTTP regression tests before mounting MCP. Compare HTTP and MCP for the same caller, valid/malformed route captures, missing inputs, typed/defaulted values, business errors and explicit statuses. On a route mismatch or denied call, assert the action did not run.
 3. **Mount behind the switch.** Verify omitted port adds no listener, omitted zone selects only the first configured zone, explicit zone overrides it, and a loopback-only mount is not exposed on the API socket. Verify disabled shared mount = 404, disabled dedicated listener = no socket, missing credentials = 401, disallowed origin rejected, and unauthorized direct calls denied. With two callers on the same worker, verify discovery, action identity, input and output never cross. Verify an HTTP-only app still runs without the module or PHP package, while an enabled mount fails clearly without either. Enable one read-only action first; expand by adding markers after parity is demonstrated.
 

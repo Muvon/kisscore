@@ -4,7 +4,7 @@ use Swoole\Http\Request as HttpRequest;
 use Swoole\Http\Response as HttpResponse;
 
 /**
- * @phpstan-type Mount array{enabled?:bool,path?:string,port?:int,bind?:string,origins?:list<string>,oauth?:array{resource?:string,issuer?:string,provider?:string,scopes?:list<string>}}
+ * @phpstan-type Mount array{enabled?:bool,name?:string,version?:string|int|float,instructions?:string,path?:string,port?:int,bind?:string,origins?:list<string>,oauth?:array{resource?:string,issuer?:string,provider?:string,scopes?:list<string>,optional_scopes?:list<string>}}
  */
 final readonly class McpEndpoint {
 	private string $path;

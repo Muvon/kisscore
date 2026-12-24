@@ -13,8 +13,10 @@ final readonly class McpResource {
 	private string $resource;
 	private string $issuer;
 	private string $metadata_url;
-	/** @var list<string> */
+	/** @var list<string> Every token needs these. */
 	private array $scopes;
+	/** @var list<string> What a client is told to ask for: the needed scopes, then those a person may withhold. */
+	private array $offered_scopes;
 	/** @var list<string> */
 	private array $origins;
 	private McpAccess $Access;
@@ -40,7 +42,8 @@ final readonly class McpResource {
 		$this->host = strtolower($url['host']) . (isset($url['port']) ? ':' . $url['port'] : '');
 		$this->metadata_url = $url['scheme'] . '://' . $this->host . '/.well-known/oauth-protected-resource' . $path;
 		$this->scopes = $oauth['scopes'] ?? [];
-		foreach ($this->scopes as $scope) {
+		$this->offered_scopes = [...$this->scopes, ...$oauth['optional_scopes'] ?? []];
+		foreach ($this->offered_scopes as $scope) {
 			if (!preg_match('/^[\x21\x23-\x5B\x5D-\x7E]+$/D', $scope)) {
 				throw new InvalidArgumentException('Invalid OAuth scope');
 			}
@@ -53,7 +56,9 @@ final readonly class McpResource {
 		$this->Access = new $class();
 		/** @var array<string,Tool> $tool_map */
 		$tool_map = Env::load(McpCatalog::mapFile());
-		$this->Tools = new McpTools($tool_map, $target_host);
+		$this->Tools = new McpTools(
+			$tool_map, $target_host, $mount['name'] ?? 'KissCore', (string)($mount['version'] ?? 1), $mount['instructions'] ?? ''
+		);
 	}
 
 	/** @return array{scheme:string,host:string,port?:int,path?:string} */
@@ -92,12 +97,18 @@ final readonly class McpResource {
 		}
 		if ($identity === null || array_diff($this->scopes, $identity['scopes'])) {
 			$challenge = 'Bearer resource_metadata="' . $this->metadata_url . '"';
-			if ($this->scopes !== []) {
-				$challenge .= ', scope="' . implode(' ', $this->scopes) . '"';
+			// Before the sign-in the person may choose; a token that lacks a scope is told only what is required.
+			$scopes = $identity === null ? $this->offered_scopes : $this->scopes;
+			if ($scopes !== []) {
+				$challenge .= ', scope="' . implode(' ', $scopes) . '"';
 			}
+			$challenge .= match (true) {
+				$identity !== null => ', error="insufficient_scope"',
+				$match !== [] => ', error="invalid_token"',
+				default => '',
+			};
 			$Response->status($identity === null ? 401 : 403);
-			$error = $identity === null ? '' : ', error="insufficient_scope"';
-			$Response->header('WWW-Authenticate', $challenge . $error);
+			$Response->header('WWW-Authenticate', $challenge);
 			$Response->end();
 			return;
 		}
@@ -115,7 +126,7 @@ final readonly class McpResource {
 		}
 		$metadata = [
 			'resource' => $this->resource, 'authorization_servers' => [$this->issuer],
-			'scopes_supported' => $this->scopes,
+			'scopes_supported' => $this->offered_scopes,
 		];
 		$Response->header('Content-Type', 'application/json');
 		$Response->end(json_encode($metadata, JSON_THROW_ON_ERROR));
