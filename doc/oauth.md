@@ -27,8 +27,8 @@ Columns the models need. Codes and tokens are stored as SHA-256 hex hashes only;
 
 | Table | Column | Type |
 |---|---|---|
-| clients | `client_id` (primary key) | varchar(64) |
-| | `client_name` | varchar(100), utf8mb4 |
+| clients | `client_id` (primary key) | varchar(64); varchar(255) with metadata documents |
+| | `client_name` | varchar(100), utf8mb4 (400 bytes when the column holds raw UTF-8) |
 | | `redirect_uris` | text, JSON list |
 | codes | `code_hash` (primary key) | char(64) |
 | | `grant_id`, `client_id` | varchar(64) |
@@ -85,13 +85,19 @@ A model class that does not extend its plugin base throws `InvalidArgumentExcept
 | `POST /oauth/token` | `OAuth::token($form)`; send `Cache-Control: no-store` |
 | `POST /oauth/revoke` | `OAuth::revoke($form['token'])` (RFC 7009) |
 
+## Client ID Metadata Documents
+
+A client can name itself with an `https` URL instead of registering: the URL is its `client_id`, and the JSON behind it lists its name and redirect URIs. To support it, add `'client_id_metadata_document_supported' => true` to the metadata, and make the `client_id` columns of all three tables `varchar(255)`. Before `OAuth::authorize()`, when `client_id` starts with `https://`, fetch the document and pass it to `OAuth::registerDocument($url, $document)`.
+
+The application does the fetch, because the URL comes from a stranger: refuse private and loopback addresses, connect to the address you checked, follow no redirects, and limit time and size.
+
 A failed `Result` carries the RFC error code in `err` and `['description', 'redirect_url']` in `res`. Answer with `OAuth::status($err)` and `{"error", "error_description"}`. When `redirect_url` is set, redirect the browser there instead.
 
 ## Security rules it enforces
 
 - A reused authorization code revokes every token issued from it.
-- A reused refresh token revokes the whole grant. Refresh tokens rotate on every use.
-- Redirect URIs must be https; plain http only for loopback hosts.
+- A reused refresh token revokes the whole grant. Refresh tokens rotate on every use. A grant revoked while a rotation runs takes the new tokens with it.
+- Redirect URIs must be https; plain http only for loopback hosts. Registration keeps those of a client that qualify, drops the others (such as `app://`) and fails when none is left. They match exactly, except the port of a loopback address (RFC 8252 section 7.3).
 - Every authorization response carries `iss` (RFC 9207).
 
 ## Protecting an MCP mount

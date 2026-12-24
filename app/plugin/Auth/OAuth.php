@@ -46,7 +46,10 @@ final class OAuth {
 	private const VERIFIER_PATTERN = '/^[A-Za-z0-9._~-]{43,128}$/D';
 	private const REDIRECT_URI_PATTERN = '/^[\x21-\x7E]+$/D';
 	private const CLIENT_NAME_FORBIDDEN_PATTERN = '/[\p{C}<>]/u';
+	// A browser and parse_url() read an odd host (a backslash in it) differently: only plain names pass.
+	private const HOST_PATTERN = '/^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)*[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/Di';
 	private const REDIRECT_URI_RULE = 'redirect_uris need https (loopback may use http), no fragment or credentials';
+	private const LOOPBACK_PORT_PATTERN = '~^(http://(?:localhost|127\.0\.0\.1|\[::1\]))(?::\d+)?(?=[/?]|$)~Di';
 
 	/** @return array<string,mixed> RFC 8414 */
 	public static function metadata(): array {
@@ -74,16 +77,59 @@ final class OAuth {
 	 * @return Result<array<string,mixed>>
 	 */
 	public static function register(array $request): Result {
+		$Checked = self::checkClient($request);
+		if ($Checked->err !== null) {
+			return $Checked;
+		}
+		/** @var array{client_name:string,redirect_uris:list<string>} $client */
+		$client = $Checked->res;
+		$client_id = self::randomToken(self::ID_BYTES);
+		self::model('client', OAuthClient::class)::create([
+			'client_id' => $client_id, 'client_name' => $client['client_name'], 'redirect_uris' => $client['redirect_uris'],
+		])->unwrap();
+		return ok(['client_id' => $client_id, 'client_id_issued_at' => time()] + $client);
+	}
+
+	/**
+	 * Store the client a Client ID Metadata Document describes, or refresh it. The document's URL is the
+	 * client_id. The application fetches the document, safely (doc/oauth.md), before {@see authorize}.
+	 * @param array<mixed> $document
+	 * @return Result<array<string,mixed>>
+	 */
+	public static function registerDocument(string $url, array $document): Result {
+		if (($document['client_id'] ?? null) !== $url) {
+			return self::fail('invalid_client_metadata', 'client_id must be the URL of the document');
+		}
+		if (self::text($document, 'client_name') === null) {
+			return self::fail('invalid_client_metadata', 'client_name is required');
+		}
+		$Checked = self::checkClient($document);
+		if ($Checked->err !== null) {
+			return $Checked;
+		}
+		/** @var array{client_name:string,redirect_uris:list<string>} $client */
+		$client = $Checked->res;
+		$row = ['client_name' => $client['client_name'], 'redirect_uris' => $client['redirect_uris']];
+		$model = self::model('client', OAuthClient::class);
+		$Client = $model::get($url);
+		($Client->exists() ? $Client->save($row) : $model::create(['client_id' => $url] + $row))->unwrap();
+		return ok(['client_id' => $url] + $client);
+	}
+
+	/**
+	 * What a client says about itself, checked and reduced to what this server supports.
+	 * @param array<mixed> $request
+	 * @return Result<array<string,mixed>>
+	 */
+	private static function checkClient(array $request): Result {
 		$uris = $request['redirect_uris'] ?? null;
 		if (!is_array($uris) || $uris === [] || !array_is_list($uris) || sizeof($uris) > self::MAX_REDIRECT_URIS) {
 			return self::fail('invalid_redirect_uri', 'redirect_uris must be a non-empty list');
 		}
-		$redirect_uris = [];
-		foreach ($uris as $uri) {
-			if (!is_string($uri) || !self::isValidRedirectUri($uri)) {
-				return self::fail('invalid_redirect_uri', self::REDIRECT_URI_RULE);
-			}
-			$redirect_uris[] = $uri;
+		// An app may list an address of its own scheme beside those it can use here; the answer names what was kept.
+		$redirect_uris = array_values(array_filter($uris, static fn(mixed $uri): bool => is_string($uri) && self::isValidRedirectUri($uri)));
+		if ($redirect_uris === []) {
+			return self::fail('invalid_redirect_uri', self::REDIRECT_URI_RULE);
 		}
 		$name = $request['client_name'] ?? '';
 		if (!is_string($name) || mb_strlen($name) > self::MAX_CLIENT_NAME_LENGTH
@@ -92,18 +138,11 @@ final class OAuth {
 		}
 		$grant_types = self::choice($request['grant_types'] ?? null, self::GRANT_TYPES);
 		$response_types = self::choice($request['response_types'] ?? null, self::RESPONSE_TYPES);
-		if (($request['token_endpoint_auth_method'] ?? 'none') !== 'none' || $grant_types === null
-			|| $response_types === null) {
-			return self::fail('invalid_client_metadata', 'Only public clients, supported grant and response types');
+		if (!self::isPublic($request) || $grant_types === null || $response_types === null) {
+			return self::fail('invalid_client_metadata', 'Only public clients with the authorization code flow');
 		}
-
-		$row = [
-			'client_id' => self::randomToken(self::ID_BYTES), 'client_name' => $name, 'redirect_uris' => $redirect_uris,
-		];
-		$Client = self::model('client', OAuthClient::class)::create($row)->unwrap();
 		$client = [
-			'client_id' => $Client['client_id'], 'client_id_issued_at' => time(), 'client_name' => $name,
-			'redirect_uris' => $redirect_uris, 'token_endpoint_auth_method' => 'none',
+			'client_name' => $name, 'redirect_uris' => $redirect_uris, 'token_endpoint_auth_method' => 'none',
 			'grant_types' => $grant_types, 'response_types' => $response_types,
 		];
 		return ok($client);
@@ -122,7 +161,7 @@ final class OAuth {
 			return self::fail('invalid_request', 'Unknown or missing client_id');
 		}
 		$redirect_uri = self::text($query, 'redirect_uri');
-		if ($redirect_uri === null || !in_array($redirect_uri, $Client['redirect_uris'], true)) {
+		if ($redirect_uri === null || !self::isRegisteredRedirect($redirect_uri, $Client['redirect_uris'])) {
 			return self::fail('invalid_request', 'redirect_uri is not registered for this client');
 		}
 		$state = self::text($query, 'state');
@@ -347,12 +386,14 @@ final class OAuth {
 			}
 			$scope = $requested;
 		}
-		// Of two concurrent rotations exactly one revokes the token; the other is reuse.
+		// Issued before the old one is revoked: when the grant ends meanwhile (the user disconnects the app,
+		// or a concurrent rotation wins), the revoke fails here and takes the new tokens with it.
+		$tokens = self::issue($Token['grant_id'], $client_id, $Token['subject'], $scope, $Token['resource']);
 		if (!$Token->revoke()) {
 			$Token::revokeGrant($Token['grant_id']);
 			return self::fail('invalid_grant', 'Refresh token was already used');
 		}
-		return ok(self::issue($Token['grant_id'], $client_id, $Token['subject'], $scope, $Token['resource']));
+		return ok($tokens);
 	}
 
 	/** @return TokenResponse */
@@ -408,28 +449,56 @@ final class OAuth {
 		}
 		$scheme = strtolower($url['scheme']);
 		$loopback = in_array(strtolower($url['host']), self::LOOPBACK_HOSTS, true);
+		if (!$loopback && preg_match(self::HOST_PATTERN, $url['host']) !== 1) {
+			return false;
+		}
 		return $scheme === 'https' || ($scheme === 'http' && $loopback);
 	}
 
 	/**
-	 * @param list<string> $allowed
-	 * @return list<string>|null every allowed value when omitted, null when the request names anything else
+	 * Exact match, except that a native app listens on whatever port is free: for a loopback address
+	 * the port is not compared (RFC 8252 section 7.3).
+	 * @param list<string> $registered
+	 */
+	private static function isRegisteredRedirect(string $uri, array $registered): bool {
+		if (in_array($uri, $registered, true)) {
+			return true;
+		}
+		$portless = self::withoutLoopbackPort($uri);
+		return $portless !== null && self::isValidRedirectUri($uri)
+			&& in_array($portless, array_map(self::withoutLoopbackPort(...), $registered), true);
+	}
+
+	/** The address without its port, null when it is not a plain http loopback one. */
+	private static function withoutLoopbackPort(string $uri): ?string {
+		$portless = preg_replace(self::LOOPBACK_PORT_PATTERN, '$1', $uri, 1, $count);
+		return $count === 1 ? $portless : null;
+	}
+
+	/**
+	 * Whether the client can work without a secret. One that prefers a key but also names 'none' can.
+	 * @param array<mixed> $request
+	 */
+	private static function isPublic(array $request): bool {
+		$also = $request['token_endpoint_auth_methods_supported'] ?? [];
+		return ($request['token_endpoint_auth_method'] ?? 'none') === 'none'
+			|| (is_array($also) && in_array('none', $also, true));
+	}
+
+	/**
+	 * The supported values among those a client lists; it may list more than this server has (RFC 7591
+	 * section 2 lets the server replace them). $allowed starts with the one the code flow cannot do without.
+	 * @param non-empty-list<string> $allowed
+	 * @return list<string>|null every allowed value when omitted, null when the indispensable one is missing
 	 */
 	private static function choice(mixed $value, array $allowed): ?array {
 		if ($value === null) {
 			return $allowed;
 		}
-		if (!is_array($value) || $value === [] || !array_is_list($value)) {
+		if (!is_array($value) || !in_array($allowed[0], $value, true)) {
 			return null;
 		}
-		$items = [];
-		foreach ($value as $item) {
-			if (!is_string($item) || !in_array($item, $allowed, true)) {
-				return null;
-			}
-			$items[] = $item;
-		}
-		return $items;
+		return array_values(array_intersect($allowed, array_filter($value, is_string(...))));
 	}
 
 	/** @param array<mixed> $input */

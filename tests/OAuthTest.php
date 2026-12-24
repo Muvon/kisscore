@@ -20,6 +20,18 @@ final class TestOAuthCodeModel extends OAuthCode {
 
 final class TestOAuthTokenModel extends OAuthToken {
 	use StringIdTrait;
+
+	/** Runs once, just before a token is revoked: what another request does in that moment. */
+	public static ?Closure $meanwhile = null;
+
+	public function revoke(): bool {
+		$meanwhile = self::$meanwhile;
+		self::$meanwhile = null;
+		if ($meanwhile !== null) {
+			$meanwhile();
+		}
+		return parent::revoke();
+	}
 }
 
 /**
@@ -242,6 +254,8 @@ final class OAuthTest extends TestCase {
 		yield 'relative' => ['invalid_redirect_uri', ['redirect_uris' => ['/cb']]];
 		yield 'custom scheme' => ['invalid_redirect_uri', ['redirect_uris' => ['app://cb']]];
 		yield 'credentials' => ['invalid_redirect_uri', ['redirect_uris' => ['https://u:p@client.example/cb']]];
+		yield 'backslash in host' => ['invalid_redirect_uri', ['redirect_uris' => ['https://evil.example\\.client.example/cb']]];
+		yield 'odd host' => ['invalid_redirect_uri', ['redirect_uris' => ['https://client_.example/cb', 'https://.example/cb', 'https://a..b/cb']]];
 		yield 'missing uris' => ['invalid_redirect_uri', []];
 		yield 'empty uris' => ['invalid_redirect_uri', ['redirect_uris' => []]];
 		yield 'not a string' => ['invalid_redirect_uri', ['redirect_uris' => [['https://a.example']]]];
@@ -318,11 +332,83 @@ final class OAuthTest extends TestCase {
 
 	public function testUnregisteredRedirectDoesNotRedirect(): void {
 		$client = $this->register();
-		foreach ([self::REDIRECT . '/', 'http://127.0.0.1:8124/callback', 'https://evil.example/cb'] as $uri) {
+		$other = [
+			self::REDIRECT . '/', 'http://localhost:8123/callback', 'http://127.0.0.1.evil.example/callback',
+			'http://127.0.0.1:8124@evil.example/callback', 'https://127.0.0.1:8123/callback', 'https://evil.example/cb',
+		];
+		foreach ($other as $uri) {
 			$Result = OAuth::authorize($this->query($client, ['redirect_uri' => $uri]));
 			$this->assertFailure('invalid_request', $Result);
 			$this->assertNull($Result->res['redirect_url']);
 		}
+	}
+
+	public function testLoopbackRedirectMayUseAnyPort(): void {
+		$uris = ['http://localhost/callback', 'http://[::1]/callback', 'https://client.example/cb'];
+		$client = $this->success(OAuth::register(['redirect_uris' => $uris]));
+		foreach (['http://localhost:51234/callback', 'http://localhost/callback', 'http://[::1]:9/callback'] as $uri) {
+			$Request = $this->success(OAuth::authorize($this->query($client, ['redirect_uri' => $uri])));
+			$this->assertSame($uri, $Request['redirect_uri'], 'the code goes to the port the app listens on');
+		}
+		$Result = OAuth::authorize($this->query($client, ['redirect_uri' => 'https://client.example:444/cb']));
+		$this->assertFailure('invalid_request', $Result);
+	}
+
+	public function testRegistrationKeepsOnlyWhatIsSupported(): void {
+		$client = $this->success(OAuth::register([
+			'redirect_uris' => ['https://a.example/cb'],
+			'grant_types' => ['authorization_code', 'refresh_token', 'urn:ietf:params:oauth:grant-type:device_code'],
+			'response_types' => ['code', 'token'],
+		]));
+		$this->assertSame(['authorization_code', 'refresh_token'], $client['grant_types']);
+		$this->assertSame(['code'], $client['response_types']);
+	}
+
+	public function testRegistrationKeepsTheRedirectsItSupports(): void {
+		// What Cursor sends.
+		$kept = ['https://www.cursor.com/agents/mcp/oauth/callback', 'http://localhost:8787/callback'];
+		$client = $this->success(OAuth::register(['redirect_uris' => ['cursor://anysphere.cursor-mcp/oauth/callback', ...$kept, 7]]));
+		$this->assertSame($kept, $client['redirect_uris']);
+		$this->success(OAuth::authorize($this->query($client, ['redirect_uri' => $kept[1]])));
+		$Dropped = OAuth::authorize($this->query($client, ['redirect_uri' => 'cursor://anysphere.cursor-mcp/oauth/callback']));
+		$this->assertFailure('invalid_request', $Dropped);
+		$this->assertNull($Dropped->res['redirect_url']);
+	}
+
+	public function testMetadataDocumentIsStoredUnderItsUrl(): void {
+		$url = 'https://client.example/oauth/client.json';
+		$document = [
+			'client_id' => $url, 'client_name' => 'Doc app', 'redirect_uris' => [self::REDIRECT],
+			'token_endpoint_auth_method' => 'private_key_jwt',
+			'token_endpoint_auth_methods_supported' => ['none', 'private_key_jwt'],
+		];
+		$client = $this->success(OAuth::registerDocument($url, $document));
+		$this->assertSame($url, $client['client_id']);
+		$this->assertNotNull($this->verify($this->tokens($client)['access_token']));
+
+		// The document changed: the stored client follows it, and there is still one.
+		$this->success(OAuth::registerDocument($url, ['redirect_uris' => ['https://client.example/new']] + $document));
+		$rows = $this->rows('SELECT * FROM oauth_clients');
+		$this->assertCount(1, $rows);
+		$this->assertSame(['https://client.example/new'], json_decode((string)$rows[0]['redirect_uris'], true));
+		$this->assertFailure('invalid_request', OAuth::authorize($this->query($client)));
+	}
+
+	public static function invalidDocuments(): iterable {
+		$url = 'https://client.example/oauth/client.json';
+		$document = ['client_id' => $url, 'client_name' => 'Doc app', 'redirect_uris' => ['https://client.example/cb']];
+		yield 'another client_id' => [$url, ['client_id' => 'https://evil.example/client.json'] + $document];
+		yield 'no client_id' => [$url, array_diff_key($document, ['client_id' => 1])];
+		yield 'no name' => [$url, ['client_name' => ''] + $document];
+		yield 'no redirect_uris' => [$url, array_diff_key($document, ['redirect_uris' => 1])];
+		yield 'needs a key' => [$url, ['token_endpoint_auth_method' => 'private_key_jwt'] + $document];
+	}
+
+	/** @param array<string,mixed> $document */
+	#[DataProvider('invalidDocuments')]
+	public function testMetadataDocumentRejects(string $url, array $document): void {
+		$this->assertNotNull(OAuth::registerDocument($url, $document)->err);
+		$this->assertSame([], $this->rows('SELECT * FROM oauth_clients'));
 	}
 
 	public static function badAuthorizations(): iterable {
@@ -473,6 +559,15 @@ final class OAuthTest extends TestCase {
 		$this->assertFailure('invalid_grant', OAuth::token($this->refreshForm($client, $first)));
 		$this->assertNull($this->verify($second['access_token']));
 		$this->assertFailure('invalid_grant', OAuth::token($this->refreshForm($client, $second)));
+	}
+
+	public function testGrantEndedDuringRotationLeavesNoToken(): void {
+		$client = $this->register();
+		$first = $this->tokens($client);
+		$grant_id = TestOAuthTokenModel::get(hash('sha256', (string)$first['refresh_token']))['grant_id'];
+		TestOAuthTokenModel::$meanwhile = static fn() => TestOAuthTokenModel::revokeGrant($grant_id);
+		$this->assertFailure('invalid_grant', OAuth::token($this->refreshForm($client, $first)));
+		$this->assertSame([], $this->rows('SELECT * FROM oauth_tokens WHERE revoked = 0'));
 	}
 
 	public function testRefreshByAnotherClientFailsWithoutRevoking(): void {
